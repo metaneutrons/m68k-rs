@@ -899,6 +899,7 @@ impl CpuCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::{vec, vec::Vec};
 
     #[derive(Debug, PartialEq, Eq)]
     enum Event {
