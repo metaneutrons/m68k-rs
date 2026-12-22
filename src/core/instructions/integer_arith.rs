@@ -231,8 +231,13 @@ impl CpuCore {
         let ea = self.resolve_ea(bus, mode, size);
         let dst = self.read_resolved_ea(bus, ea, size);
         let (result, _) = self.exec_sub::<B>(bus, size, data, dst);
-        // SUBQ to memory polls IPL during the pre-writeback prefetch.
-        self.write_resolved_ea_np_poll(bus, ea, size, result);
+        // FS-UAE 3.2.35 op_5168_13 polls again before the final write.
+        if self.cpu_type == CpuType::M68000 && size == Size::Word && bus.ipl_poll_subq_word_write()
+        {
+            self.write_resolved_ea(bus, ea, size, result);
+        } else {
+            self.write_resolved_ea_np_poll(bus, ea, size, result);
+        }
         4
     }
 
@@ -805,11 +810,16 @@ mod tests {
     struct TraceBus {
         poll_last_write: bool,
         events: Vec<Event>,
+        subq_poll: bool,
     }
 
     impl AddressBus for TraceBus {
         fn read_byte(&mut self, _address: u32) -> u8 {
             0
+        }
+
+        fn ipl_poll_subq_word_write(&self) -> bool {
+            self.subq_poll
         }
 
         fn read_word(&mut self, address: u32) -> u16 {
@@ -849,6 +859,23 @@ mod tests {
         cpu.prefetch_queue = [0x4e71, 0];
         cpu.prefetch_count = 1;
         cpu
+    }
+
+    #[test]
+    fn only_word_subq_can_poll_on_the_memory_write() {
+        for (size, subq_poll, hold) in [
+            (Size::Word, false, true),
+            (Size::Word, true, false),
+            (Size::Long, true, true),
+        ] {
+            let mut cpu = cpu_with_one_prefetch_word();
+            let mut bus = TraceBus {
+                subq_poll,
+                ..TraceBus::default()
+            };
+            cpu.exec_subq(&mut bus, size, 1, AddressingMode::AddressIndirect(0));
+            assert_eq!(bus.events.contains(&Event::IplHold), hold);
+        }
     }
 
     #[test]

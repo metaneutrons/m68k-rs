@@ -576,6 +576,12 @@ pub trait AddressBus {
     /// earlier in the faulted instruction must not survive into the handler.
     fn ipl_release_sample(&mut self) {}
 
+    /// Select the final write instead of the pre-writeback prefetch
+    /// for the MC68000 memory SUBQ.W interrupt sample.
+    fn ipl_poll_subq_word_write(&self) -> bool {
+        false
+    }
+
     /// Notify attached devices that the CPU asserted the external RESET line.
     fn reset_devices(&mut self) {}
 
