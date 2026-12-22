@@ -1,5 +1,7 @@
 //! Memory access trait.
 
+use alloc::{vec, vec::Vec};
+
 /// Kind of bus-level fault during a memory access (distinct from 68000 address error).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BusFaultKind {
@@ -14,104 +16,6 @@ pub struct BusFault {
     pub kind: BusFaultKind,
     /// Bus address at which the transaction failed.
     pub address: u32,
-}
-
-/// A contiguous guest-RAM window the CPU may access directly ("fastmem").
-///
-/// Returned by [`AddressBus::fast_mem`]. The window lets the batch
-/// execution path ([`CpuCore::run_batch`](crate::CpuCore::run_batch))
-/// fetch opcodes and execute memory-operand instructions without a bus
-/// call per access.
-///
-/// # Contract
-///
-/// For every guest address `a` in `[base, base + len)`, and for the whole
-/// duration of the `run_batch` call that captured the window:
-///
-/// - `ptr[a - base]` holds the same byte the bus would return from
-///   `read_byte(a)`, stored big-endian for multi-byte values (i.e. the
-///   window is the bus's actual backing RAM, not a copy);
-/// - reads and writes through `ptr` have **no side effects** — no MMIO,
-///   no watchpoints, no dirty tracking, no mirroring — and are fully
-///   interchangeable with the `read_*`/`write_*` methods;
-/// - the pointer stays valid and the backing storage is not moved or
-///   resized, even across interleaved `AddressBus` method calls.
-///
-/// Buses with any interception (tracers, watchpoints, MMIO in range)
-/// must return `None` from `fast_mem` while that interception is active.
-/// `len` must be at least 4 bytes; smaller windows are ignored.
-///
-/// Guest addresses here are physical. With the PMMU enabled the batch path
-/// translates each access through the transparent-translation registers
-/// and the ATC (no table search) before using the window; an access they
-/// cannot map into it goes through the bus as usual.
-#[derive(Debug, Clone, Copy)]
-pub struct FastMem {
-    /// Host pointer to the byte backing guest address `base`.
-    pub ptr: *mut u8,
-    /// First guest address covered by the window.
-    pub base: u32,
-    /// Window length in bytes.
-    pub len: u32,
-}
-
-/// Maximum number of additional direct-memory regions captured per batch.
-pub const MAX_FAST_MEM_REGIONS: usize = 8;
-
-/// Additional side-effect-free memory, including read-only ROM.
-///
-/// The stability, backing-storage and interception requirements of [`FastMem`]
-/// apply. `writable = false` permits fetches and reads only: stores and entire
-/// read-modify-write instructions fall back to the bus. Regions must not wrap
-/// the 32-bit address space or overlap one another/the primary window in
-/// either guest addresses or host storage. Host storage must not overlap the
-/// CPU itself. Invalid or overlapping entries are ignored. Mapping changes must end the batch
-/// before another instruction executes; backing allocations must stay valid
-/// until the batch returns. Guest addresses are physical, including with PMMU.
-#[derive(Debug, Clone, Copy)]
-pub struct FastMemRegion {
-    /// Stable host pointer backing the first byte.
-    pub ptr: *mut u8,
-    /// First physical guest address.
-    pub base: u32,
-    /// Number of contiguous bytes.
-    pub len: u32,
-    /// Whether direct stores are side-effect-free and permitted.
-    pub writable: bool,
-}
-
-/// Read-direct RAM whose writes must still pass through the bus.
-///
-/// This is an opt-in capability for 68020 and later CPUs, not a general MMIO
-/// mapping. Native traces, the decoded interpreter and portable traces all use
-/// the window, so it applies in portable builds (no `jit` feature, or
-/// WebAssembly) as well as native-JIT ones. Earlier CPUs retain interpreter bus
-/// sequencing. Reads within the window must have no side effects and must equal
-/// the bus methods. The allocation and address mapping must remain stable
-/// throughout `run_batch`, including across writes and copy notifications.
-/// Writes within the window must be infallible through `write_byte/word/long`;
-/// they may update host metadata or enforce write protection, but may not
-/// modify other guest bytes or reenter the CPU. Copy notifications retain their
-/// existing observational contract. These callbacks must not unwind through
-/// generated code. Tracers requiring individual reads, faulting mappings, MMIO,
-/// and relocating storage must decline this window.
-///
-/// Without a store filter the CPU only reads through `ptr`. A bus that returns
-/// a non-null [`AddressBus::tracked_store_filter`] also lets the CPU **write**
-/// through it: a store to a page whose filter byte is zero goes straight to
-/// window RAM. Such a bus must back the whole window with writable storage and
-/// derive `ptr` from a pointer that permits writes for the entire batch (for
-/// example `Vec::as_mut_ptr`, not `Vec::as_ptr`), in portable builds too.
-#[derive(Debug, Clone, Copy)]
-pub struct TrackedMem {
-    /// Stable host pointer backing `base`. The CPU reads through it, and
-    /// writes through it only for stores the bus's store filter clears; see
-    /// the type documentation for the provenance that requires.
-    pub ptr: *const u8,
-    /// First guest address covered by the window.
-    pub base: u32,
-    /// Number of contiguous readable bytes; windows shorter than four are ignored.
-    pub len: u32,
 }
 
 /// What the memory took for the data accesses of one instruction beyond a bus
@@ -375,8 +279,7 @@ pub trait AddressBus {
     /// The value is read once per instruction that completes normally through
     /// the cycle-accounted entry points ([`CpuCore::execute`](super::cpu::CpuCore::execute),
     /// [`CpuCore::step`](super::cpu::CpuCore::step) and the `run_for_cycles`
-    /// family). [`CpuCore::run_batch`](super::cpu::CpuCore::run_batch) does not
-    /// keep cycle accounting and never reads it. The 68020 and 68030 models
+    /// family). The 68020 and 68030 models
     /// add it too: their tables select a cache or a non-cache case from
     /// [`instruction_fetches_were_cached`](Self::instruction_fetches_were_cached)
     /// and include a bus without wait states, so report only the wait states.
@@ -419,51 +322,6 @@ pub trait AddressBus {
     /// default, which adds none.
     fn take_data_stall(&mut self) -> DataStall {
         DataStall::default()
-    }
-
-    /// Synchronize the embedder during [`CpuCore::run_batch`](super::cpu::CpuCore::run_batch).
-    ///
-    /// `retired` is the cumulative instruction count in this batch; `pc` and
-    /// `sr` describe the next instruction boundary. Calls may repeat the same
-    /// count. Native traces can retire many instructions between calls, up to
-    /// the caller's remaining budget: this is not a per-instruction hook or a
-    /// way to interrupt a running native trace. Bound the batch budget when a
-    /// device deadline must not be crossed.
-    ///
-    /// The hook runs before ordinary instruction dispatch, including after a
-    /// native prefix exits to a bus access. Return `true` to yield with
-    /// [`BatchExit::BoundaryRequested`](crate::BatchExit::BoundaryRequested);
-    /// completed work is retained and the next instruction has not executed.
-    ///
-    /// Once an instruction has completed in the batch, an opcode fetched
-    /// through the bus (not through a memory window) is followed by a second
-    /// call with the same `retired` count and `pc`, so a boundary the fetch
-    /// itself raised is honored before that instruction runs. Yielding there
-    /// discards the fetched opcode: the bus sees the same fetch again when
-    /// execution resumes. The first instruction of a batch always runs once
-    /// fetched, so a batch makes progress even if every fetch raises a
-    /// boundary. Account for any final work from
-    /// `BatchResult::instructions` on return, since there need not be a final
-    /// hook call when a budget, trap, or watched PC ends the batch.
-    ///
-    /// Do not relocate or resize an exposed memory window from this hook.
-    /// Return to the caller before changing the window's address range or
-    /// permissions. The default is a no-op, compiled away for functional buses.
-    #[inline]
-    fn batch_boundary(&mut self, _retired: u32, _pc: u32, _sr: u16) -> bool {
-        false
-    }
-
-    /// Whether [`CpuCore::run_batch`](super::cpu::CpuCore::run_batch) calls
-    /// [`batch_boundary`](Self::batch_boundary) during the batch it is
-    /// starting. The core asks once, after capturing the memory windows and
-    /// before the first instruction. Return `false` when nothing in this
-    /// batch needs to be observed before it returns: the batch then runs
-    /// without boundary calls until its budget, a trap, STOP or a watched PC
-    /// ends it. The default keeps the calls.
-    #[inline]
-    fn wants_batch_boundaries(&mut self) -> bool {
-        true
     }
 
     /// Take a pending request to return from cycle-scheduled execution at
@@ -552,132 +410,6 @@ pub trait AddressBus {
 
     /// Notify attached devices that the CPU asserted the external RESET line.
     fn reset_devices(&mut self) {}
-
-    /// Act on a cache-control change made inside
-    /// [`CpuCore::run_batch`](crate::CpuCore::run_batch).
-    ///
-    /// The core keeps CACR in `CpuCore::cacr` and latches the write-only
-    /// clear strobes (CI/CEI/CD/CED, and the 68040/060 CINV/CPUSH, which
-    /// surface as CI/CD) in `CpuCore::cacr_pending_ops` for a host that
-    /// models the caches. A host that syncs its model only between calls
-    /// into the core is too late inside a batch: the CPU acts on an
-    /// invalidation before its next fetch, so code rewritten and run right
-    /// after a cache clear would be served stale lines for the rest of the
-    /// batch. `run_batch` therefore calls this as soon as an instruction
-    /// changes the stored CACR or adds a strobe to `cacr_pending_ops` (a
-    /// MOVEC to CACR, a CINV or a CPUSH), before anything else is fetched.
-    /// `cacr` is the stored CACR, `caar` the CAAR, and `strobes` every
-    /// strobe pending in `cacr_pending_ops`.
-    ///
-    /// Return `true` once the strobes have been acted on; the core then
-    /// clears `cacr_pending_ops`. The default returns `false` and leaves
-    /// them pending for the host to drain after the batch. The other entry
-    /// points never call this: they return to the host after every
-    /// instruction or cycle budget, where it can sync directly.
-    #[inline]
-    fn cache_control(&mut self, _cacr: u32, _caar: u32, _strobes: u32) -> bool {
-        false
-    }
-
-    /// Expose a direct window into contiguous, side-effect-free guest RAM.
-    ///
-    /// See [`FastMem`] for the exact contract. Returning `Some` lets
-    /// [`CpuCore::run_batch`](crate::CpuCore::run_batch) execute
-    /// memory-operand instructions and opcode fetches without a bus call
-    /// per access — typically a large speedup for memory-heavy guest
-    /// code. The default returns `None` (no fast path); cycle-accurate
-    /// entry points (`execute`/`step`) never use the window either way.
-    #[inline]
-    fn fast_mem(&mut self) -> Option<FastMem> {
-        None
-    }
-
-    /// Additional plain RAM/ROM windows, searched only after the primary
-    /// window misses. If there is no primary window, the first valid region
-    /// becomes it (retaining read-only protection). TrackedMem is used only
-    /// when neither this method nor fast_mem exposes a valid region.
-    #[inline]
-    fn fast_mem_regions(&mut self) -> [Option<FastMemRegion>; MAX_FAST_MEM_REGIONS] {
-        [None; MAX_FAST_MEM_REGIONS]
-    }
-
-    /// Optionally expose read-direct RAM with intercepted writes. Native traces
-    /// use this only when neither `fast_mem` nor `fast_mem_regions` supplies
-    /// a valid direct region. Interpreter memory stores
-    /// and compiled stores both retain bus write and MOVE metadata notifications.
-    /// See [`TrackedMem`] for the required, stronger-than-ordinary-bus contract.
-    fn tracked_mem(&mut self) -> Option<TrackedMem> {
-        None
-    }
-
-    /// Optional inline store filter for the [`TrackedMem`] window returned by
-    /// the same batch. Null (the default) sends every compiled store through
-    /// the write callbacks, as before.
-    ///
-    /// A non-null pointer addresses bytes the bus owns: byte 0 is a global
-    /// flag, and byte `1 + (address >> 12)` describes the 4 KiB guest page
-    /// holding `address`, for every page of the window (plus one byte beyond
-    /// it). Generated code and the decoded interpreter read these bytes on
-    /// every tracked store. When the global byte and the bytes of every page a
-    /// store touches (and, for a memory-to-memory copy, every page its source
-    /// touches) are all zero, it writes the value directly to window RAM in
-    /// big-endian order and does **not** call the bus. Otherwise it calls the
-    /// bus exactly as without a filter.
-    ///
-    /// The bus must therefore keep a byte zero only while a direct store to
-    /// that page would be indistinguishable from its own `write_*` and copy
-    /// notifications: no metadata to update, no protection to enforce, no
-    /// journal to record. It may change bytes at any time, including inside a
-    /// write callback, and the next compiled store observes the change. The
-    /// allocation must stay valid and fixed for the whole `run_batch`. A
-    /// filter is used only with a `TrackedMem` window whose `base` is zero.
-    ///
-    /// Because a cleared page is written directly, a bus that returns a filter
-    /// must give [`TrackedMem::ptr`] writable backing and write-permitting
-    /// pointer provenance for the whole batch. This holds for the decoded
-    /// interpreter in portable builds as much as for native traces.
-    fn tracked_store_filter(&mut self) -> *const u8 {
-        std::ptr::null()
-    }
-
-    /// Optional code-coherency epoch for the zero-based [`TrackedMem`] window
-    /// returned by the same batch. `None` (the default) validates every
-    /// trace's code bytes on every entry, as before.
-    ///
-    /// Returning `Some(epoch)` with a non-zero `epoch` (other than `u64::MAX`,
-    /// which is reserved alongside `0` to disable epoch skipping) promises that
-    /// `epoch` changes to a fresh valid value whenever any guest-visible byte on
-    /// a 4 KiB page previously passed to
-    /// [`mark_code_page`](Self::mark_code_page) is modified — whether by the
-    /// host between batches, by backing storage replacement, by handing out a
-    /// direct writable [`FastMem`] window, by an interpreted bus write, or by a
-    /// compiled store (typically by keeping marked pages non-zero in
-    /// [`tracked_store_filter`](Self::tracked_store_filter)). Distinct bus
-    /// instances sharing a thread must also use distinct epochs (for example
-    /// from a process-wide atomic counter) so one bus cannot inherit another
-    /// bus's validation stamp.
-    #[inline]
-    fn code_page_epoch(&mut self) -> Option<u64> {
-        None
-    }
-
-    /// Notify the bus that a validated compiled trace has code bytes on the
-    /// 4 KiB guest page `page` (`address >> 12`) inside the zero-based
-    /// [`TrackedMem`] window.
-    ///
-    /// Called before stamping a trace with the current
-    /// [`code_page_epoch`](Self::code_page_epoch). Returns `true` if the bus is
-    /// tracking writes to `page` under `code_page_epoch` (including direct
-    /// tracked-window stores filtered by
-    /// [`tracked_store_filter`](Self::tracked_store_filter)). Returning `false`
-    /// opts `page` (and any trace spanning it) out of epoch skipping so hot
-    /// mixed code+data pages do not repeatedly bump the epoch or lose direct
-    /// inline stores; traces spanning opted-out pages continue validating
-    /// normally on every entry.
-    #[inline]
-    fn mark_code_page(&mut self, _page: u32) -> bool {
-        false
-    }
 }
 
 /// Optional companion trait for buses that version instruction-visible memory.
@@ -808,16 +540,14 @@ impl LinearMemoryBus {
     fn read_index(&self, index: usize) -> u8 {
         debug_assert!(index < self.memory.len());
         // Indices are produced by `index`, which wraps into the backing buffer.
-        unsafe { *self.memory.get_unchecked(index) }
+        self.memory[index]
     }
 
     #[inline]
     fn write_index(&mut self, index: usize, value: u8) {
         debug_assert!(index < self.memory.len());
         // Indices are produced by `index`, which wraps into the backing buffer.
-        unsafe {
-            *self.memory.get_unchecked_mut(index) = value;
-        }
+        self.memory[index] = value;
     }
 
     #[inline]
@@ -834,18 +564,6 @@ impl AddressBus for LinearMemoryBus {
     fn read_byte(&mut self, address: u32) -> u8 {
         let idx = self.index(address);
         self.read_index(idx)
-    }
-
-    /// The whole backing buffer is side-effect-free RAM, so expose it as a
-    /// fastmem window starting at guest address 0. Accesses beyond `len`
-    /// (which the bus methods wrap) simply fall back to the bus.
-    #[inline]
-    fn fast_mem(&mut self) -> Option<FastMem> {
-        Some(FastMem {
-            ptr: self.memory.as_mut_ptr(),
-            base: 0,
-            len: u32::try_from(self.memory.len()).unwrap_or(u32::MAX),
-        })
     }
 
     #[inline]
