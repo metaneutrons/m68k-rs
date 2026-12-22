@@ -34,17 +34,17 @@ pub enum Fpu040Frame {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Fpu040State {
     /// The frame FSAVE writes next.
-    pub(crate) frame: Fpu040Frame,
+    pub frame: Fpu040Frame,
     /// An exception this state carries has not been taken yet: the next
     /// floating-point instruction takes it as a pre-instruction exception.
     /// Set by FRESTORE of a frame with E1 or E3 set, and by an instruction
     /// an FRESTORE completed; clear while a handler is already running for
     /// the exception that produced the state.
-    pub(crate) pending: bool,
+    pub pending: bool,
     /// The state longs that follow the header long of a busy frame (frame
     /// offsets $04-$60). An unimplemented-instruction frame is the last
     /// twelve of them (busy offsets $34-$60).
-    pub(crate) longs: [u32; 24],
+    pub longs: [u32; 24],
 }
 
 /// Byte offsets from the start of a busy frame (header long included).
