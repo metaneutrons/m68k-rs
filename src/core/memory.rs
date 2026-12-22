@@ -520,6 +520,31 @@ pub trait AddressBus {
     /// consumes it. Functional-only buses can ignore it.
     fn ipl_hold_sample(&mut self) {}
 
+    /// Enter MC68000 STOP after loading SR. A timing-aware bus can
+    /// advance to the first IPL poll and return the elapsed CPU clocks.
+    /// The default keeps the interpreter's four-clock instruction cost.
+    fn enter_stop_68000(&mut self) -> u8 {
+        4
+    }
+
+    /// An untaken MC68000 Bcc or DBcc is about to fetch the fallthrough stream.
+    /// The argument is the low byte of the opcode before extension.
+    /// By default, these fetches sample IPL normally.
+    fn ipl_branch_fallthrough(&mut self, _displacement_byte: u8) {}
+
+    /// For MC68000 long stores with trailing or leading prefetch, retain
+    /// the low-word write and prefetch samples respectively. A timed
+    /// bus may instead let the last transfer sample IPL as in FS-UAE.
+    fn ipl_hold_move_long(&mut self) {
+        self.ipl_hold_sample();
+    }
+
+    /// Whether MC68000 memory CLR.L polls again on the final write.
+    /// By default keep the pre-writeback sample.
+    fn ipl_poll_clr_long_write(&self) -> bool {
+        false
+    }
+
     /// MC68000 memory TST poll point. Timing-aware buses may qualify the
     /// operand-word IPL sample differently from the ordinary poll hold (for
     /// example, where a trailing-prefetch IPL qualifier does not apply).
