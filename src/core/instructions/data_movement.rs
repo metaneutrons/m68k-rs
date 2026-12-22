@@ -83,18 +83,19 @@ impl CpuCore {
                     destination = self.write_move_predecrement(bus, dst_mode, size, value);
                 }
                 AddressingMode::PostIncrement(_) => {
-                    // MOVE to (An)+ polls IPL during the destination write
-                    // itself, for every source and size (Moira execMove3
-                    // writeOp<POLL>); the final prefetch that follows does
-                    // not re-latch. Long destinations write high word then
-                    // low word with the poll riding the low word, so the
-                    // write is split explicitly.
+                    // Moira execMove3 polls on the last write. For a long
+                    // store from Dn, allow the bus to select the later
+                    // prefetch sample used by FS-UAE op_20c0_13.
                     let ea = self.resolve_ea(bus, dst_mode, size);
                     if let EaResult::Memory(addr) = ea {
                         destination = Some(addr);
                         self.write_move_dest_68000(bus, addr, size, value);
                     }
-                    self.ipl_poll_point(bus);
+                    if size == Size::Long && matches!(src_mode, AddressingMode::DataDirect(_)) {
+                        bus.ipl_hold_move_long();
+                    } else {
+                        self.ipl_poll_point(bus);
+                    }
                 }
                 AddressingMode::AddressIndirect(_)
                 | AddressingMode::Displacement(_)
@@ -111,7 +112,7 @@ impl CpuCore {
                         destination = Some(addr);
                         self.write_move_dest_68000(bus, addr, size, value);
                     }
-                    self.ipl_poll_point(bus);
+                    bus.ipl_hold_move_long();
                 }
                 AddressingMode::AbsoluteLong if class2_abs_long => {
                     destination = Some(self.write_move_abs_long_class2(bus, size, value));
@@ -204,9 +205,13 @@ impl CpuCore {
         // cancel resolve_ea's charge.
         self.pending_sync_clocks = self.pending_sync_clocks.saturating_sub(2);
         self.top_up_prefetch(bus);
-        // MOVE to -(An) behaves like an RMW instruction: the IPL poll
-        // rides this prefetch and the trailing write does not re-latch it.
-        self.ipl_poll_point(bus);
+        // Normally the prefetch sample survives writeback. FS-UAE's
+        // 68000 MOVE.L polls again between the two destination writes.
+        if self.cpu_type == CpuType::M68000 && size == Size::Long {
+            bus.ipl_hold_move_long();
+        } else {
+            self.ipl_poll_point(bus);
+        }
         self.m68010_loop_write_lead();
         let EaResult::Memory(addr) = ea else {
             return None;
@@ -997,6 +1002,31 @@ mod tests {
         assert_eq!(
             bus.events,
             vec![Event::ReadWord(0x2002), Event::IplHold, Event::Sync(2)]
+        );
+    }
+
+    #[test]
+    fn m68000_move_long_predecrement_holds_prefetch_by_default() {
+        let mut cpu = m68000_cpu_with_one_prefetch_word();
+        let mut bus = TraceBus::default();
+        cpu.dar[10] = 0x1122_3344;
+        cpu.dar[15] = 0x1000;
+
+        cpu.exec_move(
+            &mut bus,
+            Size::Long,
+            AddressingMode::AddressDirect(2),
+            AddressingMode::PreDecrement(7),
+        );
+
+        assert_eq!(
+            bus.events,
+            vec![
+                Event::ReadWord(0x2002),
+                Event::IplHold,
+                Event::WriteWord(0x0FFE, 0x3344),
+                Event::WriteWord(0x0FFC, 0x1122),
+            ]
         );
     }
 
