@@ -3,6 +3,7 @@
 use m68k::{AddressBus, CpuCore, CpuType, LinearMemoryBus, NoOpHleHandler, StepResult};
 
 struct TimedBus {
+    fallthroughs: Vec<u8>,
     memory: LinearMemoryBus,
     pins: Option<u8>,
     sample: Option<u8>,
@@ -24,6 +25,9 @@ impl AddressBus for TimedBus {
     }
     fn write_byte(&mut self, a: u32, v: u8) {
         self.memory.write_byte(a, v);
+    }
+    fn ipl_branch_fallthrough(&mut self, displacement_byte: u8) {
+        self.fallthroughs.push(displacement_byte);
     }
     fn write_word(&mut self, a: u32, v: u16) {
         self.memory.write_word(a, v);
@@ -62,6 +66,7 @@ fn fixture(opcode: u16, pins: Option<u8>) -> (CpuCore, TimedBus) {
     (
         cpu,
         TimedBus {
+            fallthroughs: Vec::new(),
             memory,
             pins,
             sample: None,
@@ -92,6 +97,33 @@ fn single_step_distinguishes_a_missing_ipl_sample_from_level_zero() {
             assert_eq!(step(&mut cpu, &mut bus, hle).cycles(), Some(clocks));
             assert_eq!(cpu.pc, pc);
         }
+    }
+}
+
+#[test]
+fn only_falling_through_a_68000_branch_marks_the_refill() {
+    for hle in [false, true] {
+        // Z clear. DBF falls through on expiry and DBT on a true condition.
+        for (opcode, counter, marker, next_pc) in [
+            (0x6702, 0, Some(2), 0x102),
+            (0x6700, 0, Some(0), 0x104),
+            (0x67ff, 0, Some(0xff), 0x102),
+            (0x6602, 0, None, 0x104),
+            (0x51c8, 0, Some(0), 0x104),
+            (0x51c8, 1, None, 0x106),
+            (0x50c8, 1, Some(0), 0x104),
+        ] {
+            let (mut cpu, mut bus) = fixture(opcode, None);
+            cpu.dar[0] = counter;
+            bus.memory.write_word(0x102, 4);
+            step(&mut cpu, &mut bus, hle);
+            assert_eq!(cpu.pc, next_pc, "opcode {opcode:04x}");
+            assert_eq!(bus.fallthroughs, marker.as_slice(), "opcode {opcode:04x}");
+        }
+        let (mut cpu, mut bus) = fixture(0x6702, None);
+        cpu.set_cpu_type(CpuType::M68010);
+        step(&mut cpu, &mut bus, hle);
+        assert!(bus.fallthroughs.is_empty());
     }
 }
 
