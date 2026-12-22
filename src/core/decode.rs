@@ -1233,7 +1233,11 @@ fn dispatch_group_4<B: AddressBus>(cpu: &mut CpuCore, bus: &mut B, opcode: u16) 
                 // with) has priority via the caller's end-of-step trace
                 // check, which recovers from the stop.
                 cpu.stop(sr);
-                4
+                if cpu.cpu_type == CpuType::M68000 {
+                    i32::from(bus.enter_stop_68000())
+                } else {
+                    4
+                }
             } else {
                 cpu.exception_privilege(bus)
             }
@@ -2204,6 +2208,11 @@ fn dispatch_group_5<B: AddressBus>(cpu: &mut CpuCore, bus: &mut B, opcode: u16) 
             // the displacement: on branching paths (cc false) the consume does
             // not prefetch ahead of the to-be-discarded stream.
             let cc_true = cpu.test_condition(condition);
+            // FS-UAE op_51c8_13 polls only on the taken path. DBcc
+            // always has a word displacement, as for Bcc.W.
+            if cpu.cpu_type == CpuType::M68000 && (cc_true || counter == 0) {
+                bus.ipl_branch_fallthrough(0);
+            }
             // Condition/counter-evaluation internal clocks before any bus
             // activity: 4 when the condition is true ("nn np np"), 2 on the
             // branching paths ("n np np"). The 68010 spends 2 on every
@@ -2398,6 +2407,10 @@ fn dispatch_group_6<B: AddressBus>(cpu: &mut CpuCore, bus: &mut B, opcode: u16) 
     // Table 9-15).
     let m68010 = cpu.cpu_type == CpuType::M68010;
     cpu.internal_cycles(if taken || m68010 { 2 } else { 4 });
+    // A word displacement can trigger the first fallthrough prefetch.
+    if !taken && cpu.cpu_type == CpuType::M68000 {
+        bus.ipl_branch_fallthrough(displacement);
+    }
     cpu.consume_without_prefetch = taken;
     // 68020+ adds the Bcc.L encoding with a displacement byte of $FF.
     // Earlier cores keep treating $FF as the signed 8-bit displacement -1.
