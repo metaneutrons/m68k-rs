@@ -16,9 +16,10 @@
 //! classifier of the earlier model ([`Info060`], [`classify_060_opcode`],
 //! [`info_060`], [`reg_masks_060`]) stays as it was, in `compat`.
 
+use alloc::{vec, vec::Vec};
+
 use super::cpu::CpuCore;
 use super::timing_ext::InsnWords;
-use std::sync::OnceLock;
 
 mod compat;
 pub use compat::{
@@ -110,7 +111,6 @@ impl Info060x {
 /// and cycle counts change chipset interleaving, so it is serialized with
 /// the rest of the CPU.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct BranchCache060 {
     /// Full branch PC per slot (the tag).
     tags: Vec<u32>,
@@ -193,7 +193,6 @@ impl InsnWords {
 /// while a slot is open, and the 68060 model keeps the details in
 /// `Head060`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PendingHead060 {
     /// Registers the head writes (D0-D7 = bits 0-7, A0-A7 = 8-15).
     pub def_mask: u16,
@@ -207,7 +206,6 @@ pub struct PendingHead060 {
 
 /// The instruction in the pOEP whose sOEP slot is still open.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Head060 {
     /// Execute_result: registers the integer execute engine writes
     /// (D0-D7 = bits 0-7, A0-A7 = 8-15).
@@ -226,7 +224,6 @@ pub(crate) struct Head060 {
 
 /// When a register can be used in an address without a stall (10.2, 3).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct RegisterUse060 {
     /// Clock at which the instruction that wrote it was complete.
     written: u32,
@@ -244,7 +241,6 @@ pub(crate) struct RegisterUse060 {
 /// buffer of 96 bytes, along the predicted path. The tables assume that the
 /// words of an instruction are always there (10.2, 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Fetch060 {
     /// Clock at which the last four bytes were there.
     ready: u32,
@@ -298,7 +294,6 @@ impl Fetch060 {
 
 /// A data access of the executing instruction.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Access060 {
     address: u32,
     pub(crate) bytes: u8,
@@ -350,7 +345,6 @@ impl Access060 {
 /// rest of the state of the 68060 model is internal to the crate
 /// (`Pipeline060` in `CpuCore::timing_ext`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Oep060Timing {
     /// Direct-mapped 68060 branch-prediction cache.
     pub branch_cache: BranchCache060,
@@ -361,8 +355,6 @@ pub struct Oep060Timing {
 
 /// The state of the 68060 model that is not in [`Oep060Timing`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(default))]
 pub(crate) struct Pipeline060 {
     /// Clocks the FPU still needs for the operation it is executing. The
     /// instructions that follow run meanwhile; the next floating-point
@@ -384,7 +376,6 @@ pub(crate) struct Pipeline060 {
     /// Every other reload behind a store of the same size takes a clock more.
     reload: bool,
     /// Clocks of the instruction cache for the executing instruction.
-    #[cfg_attr(feature = "serde", serde(skip))]
     fetch_stall: u32,
     /// The previous instruction was a branch that took no clock.
     folded: bool,
@@ -677,20 +668,10 @@ fn classify_060x(op: u16) -> Info060x {
     }
 }
 
-/// The 64K classification table, built once per process. Pure function of
-/// the opcode word; never serialized.
-fn info_table() -> &'static [u32; 0x10000] {
-    static TABLE: OnceLock<Box<[u32; 0x10000]>> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let table: Vec<u32> = (0..=u16::MAX).map(|op| classify_060x(op).0).collect();
-        table.into_boxed_slice().try_into().unwrap()
-    })
-}
-
 /// Look up the timing entry of an operation word.
 #[inline]
 pub(crate) fn info_060x(op: u16) -> Info060x {
-    Info060x(info_table()[op as usize])
+    classify_060x(op)
 }
 
 /// The resources of 10.1: which registers an instruction uses in which part
@@ -972,7 +953,7 @@ impl CpuCore {
     /// figures is 4 and 6; `fsmul.s d1,fp0` with `fmove.s fp0,d2` behind
     /// it takes the 9 of the table.
     pub(crate) fn fpu_issue(&mut self, transfer: i32, operation: i32) -> i32 {
-        let busy = std::mem::take(&mut self.timing_ext.oep060.fpu_busy);
+        let busy = core::mem::take(&mut self.timing_ext.oep060.fpu_busy);
         if operation >= 3 {
             self.timing_ext.oep060.fpu_busy = operation - 1;
             transfer.max(busy + 1)
@@ -1049,7 +1030,7 @@ impl CpuCore {
         late: i32,
     ) -> i32 {
         let words = self.timing_ext.words;
-        let after_folded = std::mem::take(&mut self.timing_ext.oep060.folded);
+        let after_folded = core::mem::take(&mut self.timing_ext.oep060.folded);
         if info.has(X_BRANCH | X_JUMP | X_FBCC) {
             let cost = self.branch_clocks_060(op, info, fetch_cached) + late.max(0);
             // Two branches in a row cannot both be folded into the

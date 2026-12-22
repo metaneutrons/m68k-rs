@@ -3,6 +3,10 @@
 //! Provides a human-readable summary of one M68000-family opcode word.
 
 use crate::core::types::CpuType;
+use alloc::{
+    format,
+    string::{String, ToString},
+};
 
 /// Register names for data registers
 const DN: [&str; 8] = ["D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7"];
