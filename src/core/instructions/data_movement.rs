@@ -84,14 +84,14 @@ impl CpuCore {
                 }
                 AddressingMode::PostIncrement(_) => {
                     // Moira execMove3 polls on the last write. For a long
-                    // store from Dn, allow the bus to select the later
-                    // prefetch sample used by FS-UAE op_20c0_13.
+                    // store, allow the bus to select the later prefetch
+                    // sample (FS-UAE op_20c0_13 and op_20d8_13).
                     let ea = self.resolve_ea(bus, dst_mode, size);
                     if let EaResult::Memory(addr) = ea {
                         destination = Some(addr);
                         self.write_move_dest_68000(bus, addr, size, value);
                     }
-                    if size == Size::Long && matches!(src_mode, AddressingMode::DataDirect(_)) {
+                    if size == Size::Long {
                         bus.ipl_hold_move_long();
                     } else {
                         self.ipl_poll_point(bus);
@@ -911,6 +911,7 @@ mod tests {
     #[derive(Default)]
     struct TraceBus {
         events: Vec<Event>,
+        poll_prefetch: bool,
     }
 
     impl AddressBus for TraceBus {
@@ -941,6 +942,12 @@ mod tests {
 
         fn sync(&mut self, cpu_clocks: u32) {
             self.events.push(Event::Sync(cpu_clocks));
+        }
+
+        fn ipl_hold_move_long(&mut self) {
+            if !self.poll_prefetch {
+                self.ipl_hold_sample();
+            }
         }
 
         fn ipl_hold_sample(&mut self) {
@@ -1003,6 +1010,27 @@ mod tests {
             bus.events,
             vec![Event::ReadWord(0x2002), Event::IplHold, Event::Sync(2)]
         );
+    }
+
+    #[test]
+    fn m68000_move_long_postincrement_can_poll_after_a_memory_copy() {
+        for poll_prefetch in [false, true] {
+            let mut cpu = m68000_cpu_with_one_prefetch_word();
+            let mut bus = TraceBus {
+                poll_prefetch,
+                ..TraceBus::default()
+            };
+            cpu.dar[9] = 0x1000;
+            cpu.exec_move(
+                &mut bus,
+                Size::Long,
+                AddressingMode::PostIncrement(0),
+                AddressingMode::PostIncrement(1),
+            );
+            cpu.top_up_prefetch(&mut bus); // End-of-step refill.
+            assert_eq!(bus.events.contains(&Event::IplHold), !poll_prefetch);
+            assert_eq!(bus.events.last(), Some(&Event::ReadWord(0x2002)));
+        }
     }
 
     #[test]
