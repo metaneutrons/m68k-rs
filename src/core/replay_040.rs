@@ -13,6 +13,8 @@
 //! WB3S.V joins the log as completed. Accesses are matched by position, so
 //! two to the same address stay distinct.
 
+use alloc::vec::Vec;
+
 /// Accesses logged for one instruction. The longest runs are the register
 /// lists of MOVEM and FMOVEM and a busy FSAVE frame; an instruction that
 /// exceeds this restarts without a replay.
@@ -25,7 +27,6 @@ const MAX_PENDING: usize = 32;
 /// One operand access, at the address and size the instruction asked for: an
 /// operand split at a page boundary is still one access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Access040 {
     pub(crate) write: bool,
     pub(crate) size: u8,
@@ -60,10 +61,8 @@ impl Access040 {
 
 /// What the restarted instruction at `pc` has already done.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Restart {
     /// Whole split store and number of bytes already committed to the bus.
-    #[cfg_attr(feature = "serde", serde(default))]
     prefix: Option<(Access040, u8)>,
     pc: u32,
     log: Vec<Access040>,
@@ -74,7 +73,6 @@ struct Restart {
 
 /// A restart waiting for the RTE of its stack frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Pending {
     frame: u32,
     format: u8,
@@ -94,29 +92,20 @@ pub(crate) struct Interrupted {
 
 /// Access log of the current instruction and the restarts it feeds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Replay040 {
-    #[cfg_attr(feature = "serde", serde(skip))]
     prefix: Option<(Access040, u8)>,
     /// Accesses of the current instruction, in order. Transient within one
     /// instruction, like the fields up to `armed`.
-    #[cfg_attr(feature = "serde", serde(skip))]
     log: Vec<Access040>,
     /// Completed accesses are logged. Never set on another model.
-    #[cfg_attr(feature = "serde", serde(skip))]
     logging: bool,
     /// The log came from an earlier run, and `cursor` entries of it have been
     /// repeated.
-    #[cfg_attr(feature = "serde", serde(skip))]
     replaying: bool,
-    #[cfg_attr(feature = "serde", serde(skip))]
     cursor: usize,
-    #[cfg_attr(feature = "serde", serde(skip))]
     absorbed: Option<u32>,
-    #[cfg_attr(feature = "serde", serde(skip))]
     overflowed: bool,
     /// The operand being split at a page boundary, or the one just refused.
-    #[cfg_attr(feature = "serde", serde(skip))]
     operand: Option<Access040>,
     /// Some field besides `log` and `logging` needs attention when the next
     /// instruction starts. Keeps [`Self::begin`] short.
@@ -131,19 +120,6 @@ impl Replay040 {
     #[inline]
     pub(crate) fn is_armed(&self) -> bool {
         self.armed.is_some()
-    }
-
-    /// The state that outlives an instruction. The rest differs between
-    /// execution paths, as only the interpreter logs.
-    #[cfg(all(
-        test,
-        feature = "jit",
-        target_arch = "x86_64",
-        not(target_family = "wasm"),
-        not(feature = "trace-profile")
-    ))]
-    pub(crate) fn restarts(&self) -> impl std::fmt::Debug + '_ {
-        (&self.armed, &self.pending)
     }
 
     /// Whether [`Self::replay`] must see the next data access.
@@ -185,22 +161,6 @@ impl Replay040 {
 
     fn update_replaying(&mut self) {
         self.replaying = self.cursor < self.log.len() || self.absorbed.is_some();
-    }
-
-    /// The instruction at `pc` was fetched but will be started again later.
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn postpone(&mut self, pc: u32) {
-        if self.replaying || self.prefix.is_some() {
-            self.replaying = false;
-            self.unusual = true;
-            self.armed = Some(Restart {
-                pc,
-                prefix: self.prefix.take(),
-                log: std::mem::take(&mut self.log),
-                absorbed: self.absorbed.take(),
-            });
-        }
     }
 
     /// Stop logging: what runs next is not part of the current instruction
@@ -296,7 +256,7 @@ impl Replay040 {
     #[cold]
     #[inline(never)]
     pub(crate) fn begin_split(&mut self, access: Access040) -> bool {
-        let logging = std::mem::take(&mut self.logging);
+        let logging = core::mem::take(&mut self.logging);
         if logging {
             self.operand = Some(access);
             self.unusual = true;
@@ -331,8 +291,8 @@ impl Replay040 {
     pub(crate) fn interrupt(&mut self) -> Interrupted {
         let operand = self.operand.take();
         Interrupted {
-            logging: std::mem::take(&mut self.logging) || operand.is_some(),
-            replaying: std::mem::take(&mut self.replaying),
+            logging: core::mem::take(&mut self.logging) || operand.is_some(),
+            replaying: core::mem::take(&mut self.replaying),
             operand,
         }
     }
@@ -360,7 +320,7 @@ impl Replay040 {
         let restart = Restart {
             pc,
             prefix: self.prefix.take(),
-            log: std::mem::take(&mut self.log),
+            log: core::mem::take(&mut self.log),
             absorbed: self.absorbed.take().filter(|_| replaying),
         };
         self.file(Pending {
