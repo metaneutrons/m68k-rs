@@ -114,3 +114,17 @@ fn running_irq_stacks_the_next_pc_and_includes_entry_cycles() {
         assert_eq!(cycles, Some(4 + 44));
     }
 }
+
+#[cfg(not(feature = "fpu"))]
+#[test]
+fn stock_ec020_surfaces_fpu_opcode_as_line_f_trap() {
+    let mut cpu = CpuCore::new();
+    let mut bus = LinearMemoryBus::new(256);
+    cpu.set_cpu_type(CpuType::M68EC020);
+    bus.write_word(0, 0xf200);
+    assert!(matches!(
+        cpu.step(&mut bus),
+        StepResult::FlineTrap { opcode: 0xf200 }
+    ));
+    assert_eq!(cpu.pc, 2);
+}
