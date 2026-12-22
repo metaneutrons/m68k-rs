@@ -14,8 +14,6 @@ use super::FloatX80;
 
 /// Which state frame the FPU would save.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[non_exhaustive]
 pub enum Fpu040Frame {
     /// No exceptional state: FSAVE writes the four-byte idle frame.
     #[default]
@@ -32,12 +30,8 @@ pub enum Fpu040Frame {
 /// The 68040 FPU's exceptional state between an exception and the FSAVE that
 /// collects it (or between an FRESTORE and the instruction that reports it).
 ///
-/// Opaque: a host keeps it with the rest of the CPU state (it serializes
-/// with [`CpuCore`](crate::CpuCore)) and can ask which frame FSAVE would
-/// write. The contents are the FPU's internal latches, whose layout is
-/// free to follow the model as it is refined.
+/// Hosts must preserve all three latches together at instruction boundaries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Fpu040State {
     /// The frame FSAVE writes next.
     pub(crate) frame: Fpu040Frame,
