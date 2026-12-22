@@ -12,7 +12,6 @@
 //! cannot come from it, and this module keeps the original code.
 
 use super::OepClass;
-use std::sync::OnceLock;
 
 /// Packed per-opcode timing entry: class(2) | cycles(5) | flags(9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -435,21 +434,8 @@ pub fn reg_masks_060(op: u16) -> (u16, u16) {
     }
 }
 
-/// The 64K classification table, built once per process. Pure function of
-/// the opcode word; never serialized.
-fn info_table() -> &'static [u16; 0x10000] {
-    static TABLE: OnceLock<Box<[u16; 0x10000]>> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let mut table = vec![0u16; 0x10000];
-        for (op, slot) in table.iter_mut().enumerate() {
-            *slot = classify_060_opcode(op as u16).0;
-        }
-        table.into_boxed_slice().try_into().unwrap()
-    })
-}
-
 /// Look up the packed timing entry for an opcode.
 #[inline]
 pub fn info_060(op: u16) -> Info060 {
-    Info060(info_table()[op as usize])
+    classify_060_opcode(op)
 }
