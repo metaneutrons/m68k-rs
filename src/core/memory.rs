@@ -562,6 +562,13 @@ pub trait AddressBus {
     /// keep the default no-op.
     fn ipl_poll_internal(&mut self) {}
 
+    /// For MC68000 long stores with trailing or leading prefetch, retain
+    /// the low-word write and prefetch samples respectively. A timed
+    /// bus may instead let the last transfer sample IPL as in FS-UAE.
+    fn ipl_hold_move_long(&mut self) {
+        self.ipl_hold_sample();
+    }
+
     /// Release an `ipl_hold_sample` poll-point hold before the instruction
     /// boundary consumes it. Called on exception dispatch: the vector jump's
     /// handler-entry prefetch is a fresh poll point on real silicon (Moira
