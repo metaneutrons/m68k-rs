@@ -529,6 +529,12 @@ pub trait AddressBus {
         self.ipl_hold_sample();
     }
 
+    /// Whether MC68000 memory CLR.L polls again on the final write.
+    /// By default keep the pre-writeback sample.
+    fn ipl_poll_clr_long_write(&self) -> bool {
+        false
+    }
+
     /// Sample IPL at the current internal-cycle boundary and hold that fresh
     /// sample for the next instruction-boundary interrupt decision. Unlike
     /// `ipl_hold_sample`, this must not reuse a preceding bus access's sample.

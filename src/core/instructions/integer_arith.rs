@@ -330,8 +330,13 @@ impl CpuCore {
             // clocks beyond the index calculation's own.
             self.internal_cycles(2);
         }
-        // CLR polls IPL during the pre-writeback prefetch.
-        self.write_resolved_ea_np_poll(bus, ea, size, 0);
+        // A timing-aware bus can select the final write instead of
+        // retaining the sample from the pre-writeback prefetch.
+        if self.cpu_type == CpuType::M68000 && size == Size::Long && bus.ipl_poll_clr_long_write() {
+            self.write_resolved_ea(bus, ea, size, 0);
+        } else {
+            self.write_resolved_ea_np_poll(bus, ea, size, 0);
+        }
         if self.run_mode == RUN_MODE_BERR_AERR_RESET {
             return 50;
         }
@@ -798,6 +803,7 @@ mod tests {
 
     #[derive(Default)]
     struct TraceBus {
+        poll_last_write: bool,
         events: Vec<Event>,
     }
 
@@ -825,6 +831,10 @@ mod tests {
 
         fn sync(&mut self, cpu_clocks: u32) {
             self.events.push(Event::Sync(cpu_clocks));
+        }
+
+        fn ipl_poll_clr_long_write(&self) -> bool {
+            self.poll_last_write
         }
 
         fn ipl_hold_sample(&mut self) {
@@ -923,6 +933,28 @@ mod tests {
         assert_eq!(cpu.prefetch_count, 2);
         assert_eq!(cpu.pending_sync_clocks, 0);
         assert_eq!(bus.events, vec![Event::ReadWord(0x2002), Event::IplHold]);
+    }
+
+    #[test]
+    fn clr_long_can_release_the_prefetch_sample_without_changing_bus_transfers() {
+        let run = |poll_last_write| {
+            let mut cpu = cpu_with_one_prefetch_word();
+            let mut bus = TraceBus {
+                poll_last_write,
+                ..TraceBus::default()
+            };
+            cpu.dar[8] = 0x1000;
+            let cycles = cpu.exec_clr(&mut bus, Size::Long, AddressingMode::AddressIndirect(0));
+            (cycles, bus.events)
+        };
+        let (cycles, mut original) = run(false);
+        let hold = original
+            .iter()
+            .position(|event| *event == Event::IplHold)
+            .unwrap();
+        assert!(matches!(original[hold + 1], Event::WriteWord(_, 0)));
+        original.remove(hold);
+        assert_eq!(run(true), (cycles, original));
     }
 
     fn cpu_for_chk_exception() -> CpuCore {
