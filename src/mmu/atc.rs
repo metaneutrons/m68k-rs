@@ -14,7 +14,6 @@
 pub(crate) const ATC_ENTRIES: usize = 64;
 
 #[derive(Debug, Clone, Copy, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct AtcEntry {
     pub(crate) page_frame: u32,
     pub(crate) phys_page: u32,
@@ -25,9 +24,7 @@ pub(crate) struct AtcEntry {
 
 /// A direct-mapped address translation cache.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Atc {
-    #[cfg_attr(feature = "serde", serde(with = "serde_big_array::BigArray"))]
     pub(crate) entries: [AtcEntry; ATC_ENTRIES],
 }
 
@@ -134,7 +131,6 @@ impl Atc {
 pub const ATC_030_ENTRIES: usize = 22;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct Atc030Entry {
     valid: bool,
     /// Function code the translation was made for. The 030 tags every entry
@@ -144,11 +140,11 @@ struct Atc030Entry {
     /// Logical page number (`logical >> shift`).
     page: u32,
     /// Physical page base (`physical & !page_mask`), with the entry's M bit
-    /// in bit 0 ([`ATC_030_M`]). A page base is always even (the page shift
+    /// in bit 0 (`ATC_030_M`). A page base is always even (the page shift
     /// is at least 1, and a page descriptor's address field starts at bit
     /// 8), so the bit is free, and keeping M there leaves the serialized
     /// layout of the entry unchanged.
-    phys_page: u32,
+    pub(crate) phys_page: u32,
     /// Write-protected page: a write must fault, so it misses and re-walks.
     write_protected: bool,
     /// Last use, for least-recently-used replacement.
@@ -169,9 +165,7 @@ const ATC_030_M: u32 = 1;
 ///
 /// Like the silicon it keeps only resident translations of whole pages (the
 /// page size TC configures, also for an early-termination descriptor that
-/// maps more), is replaced least recently used first (in a `run_batch` with
-/// a translated fastmem window hits record no use, so entries age by load
-/// order there; see `mmu::probe_resident`), and is invalidated by
+/// maps more), is replaced least recently used first, and is invalidated by
 /// PFLUSH and by a PMOVE to TC, SRP or CRP without FD. A CPU write to a
 /// descriptor does not reach it; software flushes, as on real hardware. A
 /// write to a write-protected page, and any access that would fault, re-walk
@@ -185,7 +179,6 @@ const ATC_030_M: u32 = 1;
 /// accesses make, so it is serialized: a resumed machine misses where an
 /// uninterrupted one would.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Atc030 {
     entries: [Atc030Entry; ATC_030_ENTRIES],
     /// Most recently used entry, checked first: consecutive accesses mostly
@@ -203,7 +196,6 @@ pub struct Atc030 {
     /// costs the search it failed to save. It decides nothing a lookup
     /// returns or which entry an insert replaces, so it is neither
     /// serialized nor compared.
-    #[cfg_attr(feature = "serde", serde(skip))]
     hints: [u8; ATC_030_HINTS],
 }
 
@@ -276,10 +268,7 @@ impl Atc030 {
         Some(e.phys_page & !ATC_030_M)
     }
 
-    /// [`Self::lookup`] without recording a use: for `run_batch` while its
-    /// fastmem window translates, where no hit may record one (see
-    /// `mmu::probe_resident`), and for reads made on the side, such as the
-    /// trace recorder decoding code the CPU already fetched.
+    /// [`Self::lookup`] without recording a use.
     #[inline]
     pub fn probe(&self, fc: u8, page: u32, shift: u32, write: bool) -> Option<u32> {
         if u32::from(self.shift) != shift {
@@ -446,23 +435,6 @@ mod tests {
         // re-walks and faults.
         assert_eq!(atc.lookup(0x10, true, false), Some(0x5000));
         assert_eq!(atc.lookup(0x10, true, true), None);
-    }
-
-    #[cfg(feature = "serde")]
-    #[test]
-    fn saved_cpu_retains_translation_and_access_permissions() {
-        let mut cpu = crate::CpuCore::new();
-        cpu.atc.insert(63, false, 0x1000, false, false);
-        cpu.atc.insert_entry(0, true, 0x2000, false, false, false);
-        let mut saved = serde_json::to_value(&cpu).unwrap();
-        let restored: crate::CpuCore = serde_json::from_value(saved.clone()).unwrap();
-        assert_eq!(restored.atc.lookup(63, false, true), Some(0x1000));
-        assert_eq!(restored.atc.lookup(0, true, false), Some(0x2000));
-        assert_eq!(restored.atc.lookup(0, true, true), None);
-        assert_eq!(restored.atc.lookup(0, false, false), None);
-        saved.as_object_mut().unwrap().remove("atc");
-        let legacy: crate::CpuCore = serde_json::from_value(saved).unwrap();
-        assert_eq!(legacy.atc.lookup(63, false, true), None);
     }
 
     const SHIFT: u32 = 12;
