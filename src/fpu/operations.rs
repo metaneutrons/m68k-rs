@@ -853,91 +853,6 @@ impl CpuCore {
         self.fpu_op_exception(cycles, w2, src, &registers)
     }
 
-    /// Whether the decoded batch loop can run the general instruction of
-    /// command word `w2` itself, as far as that shows before its source
-    /// is fetched: an instruction every FPU has in hardware, with no
-    /// exception waiting to be reported and a destination register the
-    /// FPU computes with itself. Such an instruction takes no exception
-    /// (its own is held for the next one), so nothing of full dispatch's
-    /// fault handling is needed.
-    #[inline]
-    pub(crate) fn fpu_decodable(&self, w2: u16) -> bool {
-        use super::exceptions_040::{dyadic, hardware_opmode};
-        use super::state_040::{classify, tag_unsupported};
-        use crate::core::types::CpuType;
-
-        let opmode = w2 & 0x7F;
-        let supported = match self.cpu_type {
-            CpuType::M68040 => true,
-            CpuType::M68060 => self.pcr & crate::core::cpu::PCR_DFP == 0,
-            CpuType::M68EC040 | CpuType::M68LC040 => false,
-            _ => self.fpu_present && !self.is_pre_68020 && opmode & 0x40 == 0,
-        };
-        supported
-            && hardware_opmode(opmode)
-            && self.fpu_exception_pending == 0
-            && self.fpu_040.is_idle()
-            && !(self.fpu_package_in_guest()
-                && dyadic(opmode)
-                && tag_unsupported(classify(self.fpr[((w2 >> 7) & 7) as usize])))
-    }
-
-    /// Whether a denormalized or unnormalized operand is the software
-    /// package's, which runs in the guest.
-    #[inline(always)]
-    fn fpu_package_in_guest(&self) -> bool {
-        self.trap_data_040() || self.trap_data_060()
-    }
-
-    /// Run a general arithmetic instruction [`Self::fpu_decodable`]
-    /// passed for the decoded batch loop, which has fetched the command
-    /// word `w2` and, for a memory, data-register or immediate source,
-    /// the operand `raw` through its window. PC and the address registers
-    /// are the caller's to advance. Returns false with nothing changed
-    /// when the source is the software package's;
-    /// [`Self::exec_fpu_op0`] then runs the instruction.
-    #[inline]
-    pub(crate) fn fpu_general_op_decoded(&mut self, w2: u16, raw: Option<RawSource>) -> bool {
-        use super::exceptions_060::source_unsupported;
-        use super::state_040::{classify, tag_unsupported};
-
-        debug_assert!(self.fpu_decodable(w2));
-        match raw {
-            None => {
-                let src = self.fpr[((w2 >> 10) & 7) as usize];
-                if self.fpu_package_in_guest() && tag_unsupported(classify(src)) {
-                    return false;
-                }
-                self.fpu_060_excp = None;
-                self.fpiar = self.ppc;
-                self.fpu_general_op(w2, src, ExcFlags::default());
-            }
-            Some(raw) if self.trap_data_040() => {
-                if !self.fpu_040_source_decoded(w2, raw) {
-                    return false;
-                }
-            }
-            Some(raw) if self.is_060() => {
-                if self.trap_data_060() && source_unsupported(raw) {
-                    return false;
-                }
-                self.fpu_060_excp = None;
-                let done = self.fpu_060_fetched_source(w2, raw);
-                debug_assert!(done.is_ok());
-            }
-            Some(raw) => {
-                self.fpiar = self.ppc;
-                let mut flags = ExcFlags::default();
-                let src = raw.to_x80(&mut flags);
-                self.fpu_general_op(w2, src, flags);
-            }
-        }
-        self.fpu_just_reset = false;
-        #[cfg(test)]
-        super::fast_path_tests::DECODED_OPS.set(super::fast_path_tests::DECODED_OPS.get() + 1);
-        true
-    }
-
     /// A 68060 instruction on the fetched source `raw`. An operand of a
     /// data type the 68060 leaves to software (the source, or the
     /// destination register of a dyadic instruction) stops it with
@@ -1002,10 +917,6 @@ impl CpuCore {
     /// holding is skipped without the priority search.
     #[inline(always)]
     pub(super) fn fpu_may_hold_exception(&self) -> bool {
-        #[cfg(test)]
-        if super::fast_path_tests::FORCE_FULL_HOLD.get() {
-            return true;
-        }
         self.fpsr & ((self.fpcr & 0xFF00) | 0x1800) != 0
     }
 
