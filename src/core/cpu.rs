@@ -2,14 +2,8 @@
 
 use super::execute::RUN_MODE_BERR_AERR_RESET;
 use super::memory::{AddressBus, BusFaultKind};
-use super::op_cache::CachedOp;
 use super::types::CpuType;
 use crate::fpu::FloatX80;
-
-#[cfg(feature = "serde")]
-fn precise_bus_default() -> bool {
-    true
-}
 
 /// Flag constants for SR bits.
 pub const XFLAG_SET: u32 = 0x100;
@@ -41,19 +35,7 @@ fn emulate_unimplemented_040_default() -> bool {
 
 /// The main CPU state structure.
 ///
-/// Public fields expose architectural registers and host-visible
-/// configuration. With the `serde` feature, state that affects subsequent
-/// architectural behavior and timing is serialized; runtime-only decode
-/// tables, FastMem pointers, fault-delivery scratch state, and trace caches
-/// are skipped and reconstructed when execution resumes.
-///
-/// A 0.17.3 save stored as a map or a length-delimited sequence (for example,
-/// MessagePack) restores directly. For an unframed format such as bincode 1,
-/// use the enclosing save's version to decode the old bytes as a 0.17.3
-/// `CpuCore`. Its named fields can then be deserialized into the current
-/// type, for example via `serde_json::to_value` and `serde_json::from_value`.
-#[derive(Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone)]
 pub struct CpuCore {
     // ========== Registers ==========
     /// Data and Address registers (D0-D7, A0-A7)
@@ -142,13 +124,10 @@ pub struct CpuCore {
     /// fetches (68010 loop mode). While set, the queue is reseeded from the
     /// held words each iteration and the end-of-instruction top-up is
     /// suppressed; any exception or interrupt (jump_vector) drops the mode.
-    #[cfg_attr(feature = "serde", serde(default))]
     pub loop_mode: bool,
     /// The looped one-word body instruction (queue word 0 at entry).
-    #[cfg_attr(feature = "serde", serde(default))]
     pub loop_body_word: u16,
     /// The looping DBcc opcode (queue word 1 at entry).
-    #[cfg_attr(feature = "serde", serde(default))]
     pub loop_dbcc_word: u16,
 
     // ========== Prefetch (Part E.1, 68000 only) ==========
@@ -177,12 +156,6 @@ pub struct CpuCore {
     /// (Part E.2 precise timing). Reported to the host via
     /// `AddressBus::sync` immediately before the next access.
     pub pending_sync_clocks: u32,
-    /// Whether instruction execution must preserve transaction-level bus
-    /// ordering and timing. Precise entry points keep this enabled; the
-    /// explicitly optimized `run_batch` path disables it for the batch.
-    #[cfg_attr(feature = "serde", serde(skip, default = "precise_bus_default"))]
-    pub(crate) precise_bus: bool,
-
     // ========== CPU Configuration ==========
     /// CPU type
     pub cpu_type: CpuType,
@@ -198,19 +171,16 @@ pub struct CpuCore {
     pub exception_processing: bool,
     /// Vector taken by the instruction currently being timed. Unlike the
     /// debugger field below, this is cleared before every opcode fetch.
-    #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) instruction_exception_vector: Option<u32>,
     /// True when the bit-field instruction currently being timed spanned a
     /// five-byte memory window (MC68020UM 8.2.14 bills those one operand
     /// cycle higher than fields within four bytes). Set by the memory-form
     /// bit-field executor, consumed by the 020 timing model on retirement.
-    #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) bitfield_mem_wide_span: bool,
     /// Vector number of the most recent exception entry (trap, fault, or
     /// interrupt -- everything routed through `jump_vector`), for the
     /// host debugger's exception catchpoints. Polled and cleared by the
     /// host wrapper; transient debug state, never serialized.
-    #[cfg_attr(feature = "serde", serde(skip))]
     pub last_exception_vector: Option<u32>,
 
     // ========== MMU State ==========
@@ -229,13 +199,12 @@ pub struct CpuCore {
     /// 6.1 and 6.2, M68040UM 9.5, M68060UM 6.5). FSAVE and FRESTORE do
     /// not report it: FSAVE moves it into the state frame, and FRESTORE
     /// loads it from one.
-    #[cfg_attr(feature = "serde", serde(default))]
     pub(crate) fpu_exception_pending: u8,
     /// The 68060 FPU's EXCP state: the exception frame FSAVE writes next,
     /// from the exception that put the FPU in that state or from an
     /// FRESTORE, whether or not the exception has been taken yet
     /// ([`Self::fpu_exception_pending`] says that). `None` when idle.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[cfg(feature = "fpu")]
     pub(crate) fpu_060_excp: Option<crate::fpu::Fpu060Excp>,
     /// Whether a floating-point unit is fitted. On the 68020/030 it says
     /// whether an external 68881/68882 is attached; when false, cpID-1
@@ -320,35 +289,29 @@ pub struct CpuCore {
     /// DACR0 on the 68040). Stored, not behaviorally modeled.
     pub buscr: u32,
     /// The 68030's function-code-tagged address translation cache.
-    #[cfg_attr(feature = "serde", serde(default))]
     pub atc_030: crate::mmu::Atc030,
     /// Asserted between the operand cycles of a memory TAS, CAS or CAS2.
-    #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) rmw_locked: bool,
     /// Cause of the MMU fault currently being delivered (set by
     /// handle_mmu_fault, consumed while composing the 68060 FSLW); plain
     /// physical bus errors leave it None. Transient within one exception.
-    #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) pending_fault_cause: Option<crate::mmu::MmuFaultCause>,
     /// The translation that just failed hit a write-protected transparent
     /// translation register. The public cause stays `WriteProtect`; the
     /// 68060 frame builder reports the FSLW's TTR bit from this. Cleared
     /// at the start of every translation.
-    #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) pending_fault_transparent: bool,
     /// Function code forced for the current data access: MOVES reads and
     /// writes carry SFC/DFC instead of the CPU-state-derived code, and the
     /// MMU translates in that address space (the 68030 FCL table level and
     /// TTR matching see the alternate code; on the 040 it selects URP vs
     /// SRP). None for ordinary accesses; transient within one instruction.
-    #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) mmu_fc_override: Option<u8>,
     /// Set while the second or a later bus cycle of an operand that a page
     /// boundary splits is in progress, so an access fault taken on it
     /// reports MA (68040 SSW bit 11, 68060 FSLW bit 27: the fault is on a
     /// later part of a misaligned access; MC68040UM 8.4.6, MC68060UM 8.4.1).
     /// Transient within one access.
-    #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) mmu_misaligned_tail: bool,
     /// One-shot faulted-read completion, from an RTE of a 68030 bus-fault
     /// frame whose handler cleared the SSW DF bit and supplied the result
@@ -375,7 +338,6 @@ pub struct CpuCore {
     /// supervisor) stack pointer -- which would corrupt the handler's
     /// entry state. The run loop re-asserts this snapshot when it clears
     /// the fault state. Transient within one instruction boundary.
-    #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) fault_resume: Option<(u32, u16, [u32; 16])>,
 
     // ========== Execution State ==========
@@ -383,79 +345,6 @@ pub struct CpuCore {
     pub cycles_remaining: i32,
     /// Initial cycles for timeslice
     pub initial_cycles: i32,
-    /// Opcode-indexed decode table (lazily allocated, one entry per
-    /// possible opcode word). Dropped when `cpu_type` changes; immune to
-    /// self-modifying code since the fetched opcode itself is the index.
-    /// Fixed-size array so `u16` indexing needs no bounds check.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) decode_table: Option<Box<[CachedOp; super::op_cache::DECODE_TABLE_SIZE]>>,
-
-    // ========== Fastmem window (batch execution only) ==========
-    // Captured from `AddressBus::fast_mem` on entry to `run_batch` and
-    // cleared on exit; zero `fm_len` disables all fastmem paths. Stored
-    // as a usize (not a pointer) so `CpuCore` stays `Send`.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) fm_ptr: usize,
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) fm_base: u32,
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) fm_len: u32,
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) fm_readonly: bool,
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) fm_regions: [super::window::Region; super::memory::MAX_FAST_MEM_REGIONS],
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) fm_region_count: usize,
-    // Nonzero only for a tracked read window; raw stores are forbidden then.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) fm_bus: usize,
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) fm_write_hook: usize,
-    // Nonzero only with a tracked window whose bus offers an inline store
-    // filter; see `AddressBus::tracked_store_filter`.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) fm_store_filter: usize,
-    // With a window installed and the PMMU enabled, the translation state
-    // the window paths translate logical addresses with (see
-    // `crate::core::window`); disabled otherwise.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) fm_mmu: crate::mmu::ResidentMmu,
-    // The translated window's latest program-space answer: a logical page
-    // and its host pointer inside a single validated window. Valid only inside
-    // one run of the decoded batch loop (see `CpuCore::code_window_ptr`).
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) fm_code_page: u32,
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) fm_code_ptr: usize,
-
-    // ========== Trace-JIT hot-loop filters ==========
-    // Small PC sets (entries hold a PC or `TRACE_PC_NONE`). They keep
-    // tight loops — including ones with several backward branches, like
-    // call/return pairs — from paying a thread-local + cache-slot probe
-    // on every backward branch: `trace_record_skip` holds recently
-    // recorded trace targets (re-recording is a no-op), and
-    // `trace_probe_skip` holds targets the JIT has rejected (probing them
-    // can't succeed). The trace JIT resets them when it invalidates a
-    // trace, so eviction can't wedge them.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) trace_record_skip: [u32; 4],
-    /// Expected resume PC after an A-line that closed a trap-boundary
-    /// recording; consumed at the next batch entry to seed the
-    /// continuation segment's head candidacy. Transient host-side state.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) pending_trap_resume: Option<u32>,
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) trace_probe_skip: [u32; 4],
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) trace_record_skip_at: u8,
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) trace_probe_skip_at: u8,
-    /// True while the trace JIT is recording an executed multi-block path.
-    /// Kept on the CPU so the normal instruction loop avoids a TLS lookup
-    /// when no recording is active.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub(crate) trace_recording: bool,
-
     /// 68060 pipeline timing state: the branch cache (and, with pairing,
     /// the pending pOEP head). Serialized - it changes cycle counts.
     pub oep060: crate::core::timing_060::Oep060Timing,
@@ -508,17 +397,13 @@ pub struct CpuCore {
     /// taken at the boundary of the instruction that raised it rather
     /// than held pending until the next floating-point instruction, as
     /// arithmetic exceptions are.
-    #[cfg_attr(
-        feature = "serde",
-        serde(default = "emulate_unimplemented_040_default")
-    )]
     pub emulate_unimplemented_040: bool,
 
     /// The 68040 FPU's exceptional state: what FSAVE writes as a 26-word
     /// ($4130) or busy ($4160) state frame after a floating-point
     /// exception, and the pending exception a frame loaded by FRESTORE
     /// carries. Idle otherwise.
-    #[cfg_attr(feature = "serde", serde(default))]
+    #[cfg(feature = "fpu")]
     pub fpu_040: crate::fpu::Fpu040State,
 
     /// When enabled, use SingleStepTests/MAME-derived semantics for a few edge cases where
@@ -528,7 +413,6 @@ pub struct CpuCore {
     /// Resident 68040/060 data translations and access permissions. This field
     /// follows the complete 0.17.3 layout to preserve legacy field indices.
     /// A save that omits it starts with an empty cache.
-    #[cfg_attr(feature = "serde", serde(default))]
     pub atc: crate::mmu::Atc,
 
     /// With [`Self::emulate_unimplemented_060`] false: do here only the
@@ -550,23 +434,19 @@ pub struct CpuCore {
     ///
     /// Last, with the 040 flag, so that a positional save from an earlier
     /// version restores.
-    #[cfg_attr(feature = "serde", serde(default))]
     pub emulate_data_traps_060: bool,
 
     /// [`Self::emulate_data_traps_060`] for the 68040, with
     /// [`Self::emulate_unimplemented_040`] false. Still trapping: the
     /// instructions of M68040UM table 9-10, FMOVECR and packed decimal.
-    #[cfg_attr(feature = "serde", serde(default))]
     pub emulate_data_traps_040: bool,
 
     /// Timing state of the per-model pipeline models that is not public
     /// API. Kept at its original index so an earlier positional save
     /// restores.
-    #[cfg_attr(feature = "serde", serde(default))]
     pub(crate) timing_ext: crate::core::timing_ext::TimingExt,
 
     /// Separate program translations. Older saves start with a cold instruction bank.
-    #[cfg_attr(feature = "serde", serde(default))]
     pub instruction_atc: crate::mmu::Atc,
 }
 
@@ -704,24 +584,6 @@ impl CpuCore {
             int_mask: 0x0700, // Mask all interrupts
             int_level: 0,
             stopped: 0,
-            fm_ptr: 0,
-            fm_base: 0,
-            fm_len: 0,
-            fm_readonly: false,
-            fm_regions: [super::window::Region::default(); super::memory::MAX_FAST_MEM_REGIONS],
-            fm_region_count: 0,
-            fm_bus: 0,
-            fm_write_hook: 0,
-            fm_store_filter: 0,
-            fm_mmu: crate::mmu::ResidentMmu::default(),
-            fm_code_page: super::window::NO_CODE_PAGE,
-            fm_code_ptr: 0,
-            trace_record_skip: [super::trace_jit::TRACE_PC_NONE; 4],
-            pending_trap_resume: None,
-            trace_probe_skip: [super::trace_jit::TRACE_PC_NONE; 4],
-            trace_record_skip_at: 0,
-            trace_probe_skip_at: 0,
-            trace_recording: false,
             change_of_flow: false,
             loop_mode: false,
             loop_body_word: 0,
@@ -730,7 +592,6 @@ impl CpuCore {
             prefetch_count: 0,
             consume_without_prefetch: false,
             pending_sync_clocks: 0,
-            precise_bus: true,
             cpu_type: CpuType::M68000,
             address_mask: 0x00FFFFFF, // 24-bit for 68000
             sr_mask: 0xA71F,          // T1 -- S -- -- I2 I1 I0 -- -- -- X N Z V C
@@ -747,6 +608,7 @@ impl CpuCore {
             // writes a NULL frame until the first FPU instruction runs.
             fpu_just_reset: true,
             fpu_exception_pending: 0,
+            #[cfg(feature = "fpu")]
             fpu_060_excp: None,
             reset_cycles: 0,
             cyc_bcc_notake_b: -2,
@@ -786,7 +648,6 @@ impl CpuCore {
             fault_resume: None,
             cycles_remaining: 0,
             initial_cycles: 0,
-            decode_table: None,
             oep060: Default::default(),
             timing_ext: Default::default(),
             instruction_atc: Default::default(),
@@ -794,10 +655,11 @@ impl CpuCore {
             emulate_unimplemented_040: emulate_unimplemented_040_default(),
             emulate_data_traps_060: false,
             emulate_data_traps_040: false,
+            #[cfg(feature = "fpu")]
             fpu_040: crate::fpu::Fpu040State::default(),
             sst_m68000_compat: false,
             atc: crate::mmu::Atc::default(),
-            fpu_present: true,
+            fpu_present: cfg!(feature = "fpu"),
         };
         cpu.set_cpu_type(CpuType::M68000);
         cpu
@@ -817,7 +679,6 @@ impl CpuCore {
             cpu_type,
             CpuType::M68000 | CpuType::M68010 | CpuType::SCC68070
         );
-        self.clear_decoded_op_cache();
         match cpu_type {
             CpuType::M68000 => {
                 self.address_mask = 0x00FFFFFF;
@@ -933,14 +794,20 @@ impl CpuCore {
     pub fn pulse_reset(&mut self) {
         self.clear_execution_pipeline_state();
         self.timing_ext = Default::default();
-        self.fpu_040.clear();
-        if self.cpu_type == CpuType::M68040 {
-            self.do_frestore_null();
+        #[cfg(feature = "fpu")]
+        {
+            self.fpu_040.clear();
+            if self.cpu_type == CpuType::M68040 {
+                self.do_frestore_null();
+            }
         }
         self.stopped = 0;
         // Reset also resets the FPU, which drops an unreported exception.
         self.fpu_exception_pending = 0;
-        self.fpu_060_excp = None;
+        #[cfg(feature = "fpu")]
+        {
+            self.fpu_060_excp = None;
+        }
         self.t1_flag = 0;
         self.t0_flag = 0;
         self.m_flag = 0;
@@ -1007,22 +874,7 @@ impl CpuCore {
     /// behavior with their cache models layered above.
     #[inline]
     pub fn prefetch_enabled(&self) -> bool {
-        self.precise_bus && matches!(self.cpu_type, CpuType::M68000 | CpuType::M68010)
-    }
-
-    /// Switch between the transaction-exact interpreter contract and the
-    /// optimized batch contract. A transition invalidates transient fetch
-    /// state so neither path observes words queued by the other.
-    pub(crate) fn set_precise_bus(&mut self, precise: bool) {
-        if self.precise_bus == precise {
-            return;
-        }
-        self.clear_execution_pipeline_state();
-        self.precise_bus = precise;
-        self.prefetch_count = 0;
-        self.pending_sync_clocks = 0;
-        self.consume_without_prefetch = false;
-        self.loop_mode = false;
+        matches!(self.cpu_type, CpuType::M68000 | CpuType::M68010)
     }
 
     /// Clear timing-model state that cannot survive a reset, exception, or
@@ -1053,7 +905,7 @@ impl CpuCore {
     #[inline]
     pub(crate) fn flush_sync<B: AddressBus>(&mut self, bus: &mut B) {
         if self.pending_sync_clocks > 0 {
-            let clocks = std::mem::take(&mut self.pending_sync_clocks);
+            let clocks = core::mem::take(&mut self.pending_sync_clocks);
             bus.sync(clocks);
         }
     }
@@ -1556,6 +1408,7 @@ impl CpuCore {
     /// Whether an FPU instruction or data format the 68040 leaves to software
     /// must trap rather than execute natively.
     #[inline]
+    #[cfg(feature = "fpu")]
     pub(crate) fn trap_unimpl_040(&self) -> bool {
         self.cpu_type == CpuType::M68040 && !self.emulate_unimplemented_040
     }
@@ -1564,12 +1417,14 @@ impl CpuCore {
     /// M68060SP's: an unsupported data type, or an overflow or underflow
     /// taken whether or not it is enabled.
     #[inline]
+    #[cfg(feature = "fpu")]
     pub(crate) fn trap_data_060(&self) -> bool {
         self.trap_unimpl_060() && !self.emulate_data_traps_060
     }
 
     /// [`Self::trap_data_060`] for the 68040 and its FPSP.
     #[inline]
+    #[cfg(feature = "fpu")]
     pub(crate) fn trap_data_040(&self) -> bool {
         self.trap_unimpl_040() && !self.emulate_data_traps_040
     }
@@ -1577,6 +1432,7 @@ impl CpuCore {
     /// Whether the FPU is an MC68881/MC68882 coprocessor (on a 68020/030
     /// coprocessor interface) rather than the 68040/68060 on-chip unit.
     #[inline]
+    #[cfg(feature = "fpu")]
     pub(crate) fn fpu_is_6888x(&self) -> bool {
         !self.is_040() && !self.is_060()
     }
@@ -1688,33 +1544,6 @@ impl CpuCore {
         if self.faulted() {
             return;
         }
-        if std::env::var_os("M68K_DIAG_ADDRESS_ERROR").is_some() {
-            eprintln!(
-                "m68k address error: addr={address:#010X} write={write} instr={instruction} \
-                 pc={:#010X} ppc={:#010X} sp={:#010X} sr={:#06X}",
-                self.pc,
-                self.ppc,
-                self.sp(),
-                self.get_sr(),
-            );
-            let sp = self.sp();
-            let mut words = Vec::new();
-            for i in -8i32..8 {
-                let a = sp.wrapping_add((i * 2) as u32);
-                words.push(format!("{:04X}", bus.read_word(a)));
-            }
-            eprintln!(
-                "m68k stack around sp ({:#010X}-16..+16): {}",
-                sp,
-                words.join(" ")
-            );
-            eprintln!(
-                "m68k regs d0-d7={:08X?} a0-a7={:08X?} vbr={:#010X}",
-                &self.dar[0..8],
-                &self.dar[8..16],
-                self.vbr
-            );
-        }
 
         // Roll back any partially-applied register side effects from the faulting instruction.
         // The execute loop saved a snapshot at the start of the instruction.
@@ -1722,22 +1551,6 @@ impl CpuCore {
         self.dar = self.dar_save;
         let _ = self.exception_address_error(bus, address, write, instruction);
         self.fault_resume = Some((self.pc, self.get_sr(), self.dar));
-        self.run_mode = RUN_MODE_BERR_AERR_RESET;
-    }
-
-    /// Trigger an address error before the current instruction has had any side effects.
-    pub(crate) fn trigger_address_error_no_rollback<B: AddressBus>(
-        &mut self,
-        bus: &mut B,
-        address: u32,
-        write: bool,
-        instruction: bool,
-    ) {
-        if self.faulted() {
-            return;
-        }
-
-        let _ = self.exception_address_error(bus, address, write, instruction);
         self.run_mode = RUN_MODE_BERR_AERR_RESET;
     }
 
@@ -1770,32 +1583,6 @@ impl CpuCore {
         self.exception_processing = true;
         let cause = self.pending_fault_cause.take();
         let _ = self.exception_bus_error(bus, address, write, instruction, size, cause);
-        self.exception_processing = false;
-        self.fault_resume = Some((self.pc, self.get_sr(), self.dar));
-        self.run_mode = RUN_MODE_BERR_AERR_RESET;
-    }
-
-    /// Trigger a bus error before the current instruction has modified
-    /// architectural state (opcode fetch and instruction-MMU walks).
-    pub(crate) fn trigger_bus_error_no_rollback<B: AddressBus>(
-        &mut self,
-        bus: &mut B,
-        address: u32,
-        write: bool,
-        instruction: bool,
-    ) {
-        if self.faulted() {
-            return;
-        }
-        if self.exception_processing {
-            self.stopped = 1;
-            self.run_mode = RUN_MODE_BERR_AERR_RESET;
-            return;
-        }
-
-        self.exception_processing = true;
-        let cause = self.pending_fault_cause.take();
-        let _ = self.exception_bus_error(bus, address, write, instruction, 2, cause);
         self.exception_processing = false;
         self.fault_resume = Some((self.pc, self.get_sr(), self.dar));
         self.run_mode = RUN_MODE_BERR_AERR_RESET;
@@ -1844,7 +1631,7 @@ impl CpuCore {
     }
 
     pub(crate) fn end_locked_rmw<B: AddressBus>(&mut self, bus: &mut B) {
-        if std::mem::take(&mut self.rmw_locked) {
+        if core::mem::take(&mut self.rmw_locked) {
             bus.set_rmw_lock(false);
         }
     }
@@ -2391,33 +2178,6 @@ impl CpuCore {
         // dispatch above is the instruction's end, so drop the SFC/DFC
         // override here (the frame's SSW has already captured it).
         self.mmu_fc_override = None;
-    }
-
-    pub(crate) fn handle_mmu_fetch_fault<B: AddressBus>(
-        &mut self,
-        bus: &mut B,
-        fault: crate::mmu::MmuFault,
-    ) {
-        use crate::core::exceptions::vector;
-        use crate::mmu::MmuFaultKind;
-
-        match fault.kind {
-            MmuFaultKind::BusError => {
-                self.trigger_bus_error_no_rollback(bus, fault.address, false, true)
-            }
-            MmuFaultKind::ConfigurationError => {
-                let _ = self.take_exception(bus, vector::MMU_CONFIGURATION_ERROR);
-                self.run_mode = RUN_MODE_BERR_AERR_RESET;
-            }
-            MmuFaultKind::IllegalOperation => {
-                let _ = self.take_exception(bus, vector::MMU_ILLEGAL_OPERATION_ERROR);
-                self.run_mode = RUN_MODE_BERR_AERR_RESET;
-            }
-            MmuFaultKind::AccessLevelViolation => {
-                let _ = self.take_exception(bus, vector::MMU_ACCESS_LEVEL_VIOLATION_ERROR);
-                self.run_mode = RUN_MODE_BERR_AERR_RESET;
-            }
-        }
     }
 
     /// Execute a COP0/PMMU `0xF0xx` instruction.

@@ -705,7 +705,7 @@ impl CpuCore {
         let locked = self.rmw_locked;
         self.end_locked_rmw(bus);
         // Read before the frame pushes below translate their own addresses.
-        let transparent = std::mem::take(&mut self.pending_fault_transparent);
+        let transparent = core::mem::take(&mut self.pending_fault_transparent);
         let old_sr = self.get_sr();
         let was_supervisor = (old_sr & 0x2000) != 0;
         // The faulted write's data, captured before any frame push: the
@@ -935,6 +935,7 @@ impl CpuCore {
     /// calculated operand address (0 when the operand is not in memory),
     /// and FPIAR points at the faulting instruction - the 060SP fetches
     /// the opcode through FPIAR, not the frame.
+    #[cfg(feature = "fpu")]
     pub(crate) fn take_fp_unimp_060<B: AddressBus>(&mut self, bus: &mut B, ea: u32) -> i32 {
         self.take_fp_format_2(bus, vector::LINE_1111, ea)
     }
@@ -946,6 +947,7 @@ impl CpuCore {
     /// is the next instruction and its EA field the operand's address,
     /// from which the M68060SP reads or writes the packed number
     /// (M68060UM 6.5.2).
+    #[cfg(feature = "fpu")]
     pub(crate) fn take_fp_unsupp_packed_060<B: AddressBus>(&mut self, bus: &mut B, ea: u32) -> i32 {
         self.take_fp_format_2(bus, vector::FP_UNSUPP_DATA_TYPE, ea)
     }
@@ -953,6 +955,7 @@ impl CpuCore {
     /// Stack the six-word format $2 frame of a floating-point exception
     /// and take `vector`: next-instruction PC, the operand's effective
     /// address, and FPIAR on the faulting instruction.
+    #[cfg(feature = "fpu")]
     fn take_fp_format_2<B: AddressBus>(&mut self, bus: &mut B, vector: u32, ea: u32) -> i32 {
         self.fpiar = self.ppc;
         let old_sr = self.get_sr();
@@ -977,6 +980,7 @@ impl CpuCore {
     /// operand it has to repair (MC68881/MC68882UM 6.1.3 and 7.4.2.6,
     /// MC68020UM 10.5.3.3). `ea` is 0 for a data-register destination; the
     /// other two internal words are not modelled and read as zero.
+    #[cfg(feature = "fpu")]
     pub(crate) fn take_fp_mid_instruction_exception<B: AddressBus>(
         &mut self,
         bus: &mut B,
@@ -1009,6 +1013,7 @@ impl CpuCore {
     /// A 68040 floating-point exception whose handler finishes the
     /// instruction itself: the four-word format $0 frame with the address
     /// of the next instruction as the stacked PC (M68040UM 9.6.2).
+    #[cfg(feature = "fpu")]
     pub(crate) fn take_fp_exception_past_instruction<B: AddressBus>(
         &mut self,
         bus: &mut B,
@@ -1038,6 +1043,7 @@ impl CpuCore {
     /// post-instruction exception through vector 55 with the six-word
     /// format $3 frame, whose PC is the next instruction and whose EA
     /// field is the destination (M68040UM 9.6.2, M68060UM 6.5.2).
+    #[cfg(feature = "fpu")]
     pub(crate) fn take_fp_unsupp_post_040<B: AddressBus>(&mut self, bus: &mut B, ea: u32) -> i32 {
         self.fpiar = self.ppc;
         let old_sr = self.get_sr();
@@ -1058,6 +1064,7 @@ impl CpuCore {
     /// the faulted instruction so the OS can enable the FPU and restart.
     /// The stacked PC also restarts the instruction; FPIAR is untouched
     /// (the FPU never saw the instruction).
+    #[cfg(feature = "fpu")]
     pub(crate) fn take_fp_disabled_060<B: AddressBus>(&mut self, bus: &mut B) -> i32 {
         let old_sr = self.get_sr();
         self.set_s_flag(SFLAG_SET);

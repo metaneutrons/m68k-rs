@@ -6,7 +6,6 @@ use super::cpu::CpuCore;
 use super::ea::{AddressingMode, EaResult};
 use super::execute::RUN_MODE_BERR_AERR_RESET;
 use super::memory::AddressBus;
-use super::op_cache::DecodedSimpleOp;
 use super::types::{CpuType, InternalStepResult, Size};
 
 // ============================================================================
@@ -50,23 +49,6 @@ pub(crate) const ILLEGAL_SENTINEL: i32 = -1_000_300;
 // ============================================================================
 // Main Dispatch
 // ============================================================================
-
-/// Returns whether the opcode may need full register/SR rollback state.
-///
-/// This intentionally recognizes only simple one-word no-fault instructions. Anything with
-/// extension words, memory/device access, privilege checks, or broad decode ambiguity stays on
-/// the conservative rollback path.
-#[inline]
-pub(crate) fn needs_rollback_snapshot(opcode: u16) -> bool {
-    !is_simple_no_fault_opcode(opcode)
-}
-
-#[inline]
-fn is_simple_no_fault_opcode(opcode: u16) -> bool {
-    // Use the most permissive CPU type so no-side-effect opcodes that are illegal on older CPUs
-    // (currently EXTB.L) can still skip full rollback snapshots before taking the exception.
-    DecodedSimpleOp::decode(CpuType::M68040, opcode).is_some()
-}
 
 /// Dispatch an instruction based on its opcode.
 ///
@@ -200,8 +182,6 @@ fn dispatch_group_f<B: AddressBus>(cpu: &mut CpuCore, bus: &mut B, opcode: u16) 
     {
         return exception_1111(cpu, opcode);
     }
-
-    let sub = (opcode >> 8) & 0xF;
 
     // MOVE16 (68040/68060 only; the 030's burst mode is a cache feature,
     // not an instruction): 16-byte aligned block transfer.
@@ -367,152 +347,155 @@ fn dispatch_group_f<B: AddressBus>(cpu: &mut CpuCore, bus: &mut B, opcode: u16) 
         }
     }
 
-    // PCR.DFP (always set on an LC/EC060) disables the whole 060 FPU, the
-    // conditionals below included: they take the FPU-disabled exception
-    // ahead of the unimplemented-instruction trap, before reading any
-    // extension word. exec_fpu_op0/op1 check it for the other FP opcodes.
-    let fpu_disabled_060 = cpu.is_060() && (cpu.pcr & super::cpu::PCR_DFP) != 0;
-
-    // The 0xF240-0xF27F block splits on the EA-mode field:
-    //   mode 001          -> FDBcc Dn,disp
-    //   mode 111, reg 2-4 -> FTRAPcc (.W / .L / no operand)
-    //   everything else   -> FScc <ea>
-    if (opcode & 0xFFC0) == 0xF240 {
-        let ea_mode = ((opcode >> 3) & 7) as u8;
-        let ea_reg = (opcode & 7) as usize;
-        // Mode 111 regs 5-7 are undefined encodings in this block.
-        if ea_mode == 7 && ea_reg > 4 {
-            return exception_1111(cpu, opcode);
-        }
-        if fpu_disabled_060 {
-            return cpu.take_fp_disabled_060(bus);
-        }
-        if let Some(cycles) = cpu.fpu_take_pending_exception(bus) {
-            return cycles;
-        }
-        // A 68040 exception still held in the FPU's state is taken by the
-        // next conditional instruction, before it executes.
-        if let Some(cycles) = cpu.fpu_040_pre_instruction(bus) {
-            return cycles;
-        }
-        let w2 = cpu.read_imm_16(bus);
-        let cond = (w2 & 0x3F) as u8;
-        if ea_mode == 1 {
-            // FDBcc was dropped from 68060 silicon (68060SP emulates it).
-            if cpu.trap_unimpl_060() {
-                cpu.pc = cpu.pc.wrapping_add(2); // skip the displacement word
-                return cpu.take_fp_unimp_060(bus, 0);
-            }
-            return cpu.exec_fdbcc(bus, ea_reg, cond);
-        }
-        if ea_mode == 7 && (2..=4).contains(&ea_reg) {
-            let imm_words = match ea_reg {
-                2 => 1,
-                3 => 2,
-                _ => 0,
-            };
-            // FTRAPcc was dropped from 68060 silicon.
-            if cpu.trap_unimpl_060() {
-                cpu.pc = cpu.pc.wrapping_add(2 * imm_words);
-                return cpu.take_fp_unimp_060(bus, 0);
-            }
-            return cpu.exec_ftrapcc(bus, cond, imm_words);
-        }
-        // FScc was dropped from 68060 silicon.
-        if cpu.trap_unimpl_060() {
-            return cpu.fpu_060_scc_trap(bus, ea_mode, ea_reg);
-        }
-        return cpu.exec_fscc(bus, ea_mode, ea_reg, cond);
-    }
-
-    // FBcc.W: 1111 0010 10cc cccc (0xF280-0xF2BF)
-    // FBcc.L: 1111 0010 11cc cccc (0xF2C0-0xF2FF)
-    if (opcode & 0xFF80) == 0xF280 {
-        if fpu_disabled_060 {
-            return cpu.take_fp_disabled_060(bus);
-        }
-        if let Some(cycles) = cpu.fpu_take_pending_exception(bus) {
-            return cycles;
-        }
-    }
-    // FBcc, FNOP included, likewise reports a held 68040 exception.
-    if (opcode & 0xFF80) == 0xF280
-        && let Some(cycles) = cpu.fpu_040_pre_instruction(bus)
+    #[cfg(feature = "fpu")]
     {
-        return cycles;
-    }
-    if (opcode & 0xFFC0) == 0xF280 {
-        // FBcc.W - 16-bit displacement
-        let cond = (opcode & 0x3F) as u8;
-        let disp = cpu.read_imm_16(bus) as i16 as i32;
-        if let Some(cycles) = cpu.fpu_bsun_exception(bus, cond) {
-            return cycles;
-        }
-        return cpu.exec_fbcc(cond, disp);
-    }
-    if (opcode & 0xFFC0) == 0xF2C0 {
-        // FBcc.L - 32-bit displacement
-        let cond = (opcode & 0x3F) as u8;
-        let disp = cpu.read_imm_32(bus) as i32;
-        if let Some(cycles) = cpu.fpu_bsun_exception(bus, cond) {
-            return cycles;
-        }
-        return cpu.exec_fbcc(cond, disp);
-    }
+        let sub = (opcode >> 8) & 0xF;
+        // PCR.DFP (always set on an LC/EC060) disables the whole 060 FPU, the
+        // conditionals below included: they take the FPU-disabled exception
+        // ahead of the unimplemented-instruction trap, before reading any
+        // extension word. exec_fpu_op0/op1 check it for the other FP opcodes.
+        let fpu_disabled_060 = cpu.is_060() && (cpu.pcr & super::cpu::PCR_DFP) != 0;
 
-    // An access error stacks the integer restart state during the bus
-    // access. Discard any subsequent FPU writes based on the failed read
-    // before the handler can observe them. Keep this off the register path.
-    let rollback = if cpu.cpu_type == CpuType::M68040 && (opcode & 0x38) >= 0x10 {
-        Some((
-            cpu.fpr,
-            cpu.fpcr,
-            cpu.fpsr,
-            cpu.fpiar,
-            cpu.fpu_just_reset,
-            cpu.fpu_exception_pending,
-            cpu.fpu_040,
-        ))
-    } else {
-        None
-    };
-    let cycles = match sub {
-        0x2 => cpu.exec_fpu_op0(bus, opcode),
-        0x3 => {
-            // FSAVE takes predecrement or control alterable EAs, FRESTORE
-            // postincrement or control (incl. PC-relative); anything else
-            // is an undefined F-line encoding.
-            let m = ((opcode >> 3) & 7) as u8;
-            let r = (opcode & 7) as u8;
-            let valid = if (opcode & 0x40) == 0 {
-                m == 2 || (4..=6).contains(&m) || (m == 7 && r <= 1)
-            } else {
-                m == 2 || m == 3 || m == 5 || m == 6 || (m == 7 && r <= 3)
-            };
-            if !valid {
+        // The 0xF240-0xF27F block splits on the EA-mode field:
+        //   mode 001          -> FDBcc Dn,disp
+        //   mode 111, reg 2-4 -> FTRAPcc (.W / .L / no operand)
+        //   everything else   -> FScc <ea>
+        if (opcode & 0xFFC0) == 0xF240 {
+            let ea_mode = ((opcode >> 3) & 7) as u8;
+            let ea_reg = (opcode & 7) as usize;
+            // Mode 111 regs 5-7 are undefined encodings in this block.
+            if ea_mode == 7 && ea_reg > 4 {
                 return exception_1111(cpu, opcode);
             }
-            cpu.exec_fpu_op1(bus, opcode)
+            if fpu_disabled_060 {
+                return cpu.take_fp_disabled_060(bus);
+            }
+            if let Some(cycles) = cpu.fpu_take_pending_exception(bus) {
+                return cycles;
+            }
+            // A 68040 exception still held in the FPU's state is taken by the
+            // next conditional instruction, before it executes.
+            if let Some(cycles) = cpu.fpu_040_pre_instruction(bus) {
+                return cycles;
+            }
+            let w2 = cpu.read_imm_16(bus);
+            let cond = (w2 & 0x3F) as u8;
+            if ea_mode == 1 {
+                // FDBcc was dropped from 68060 silicon (68060SP emulates it).
+                if cpu.trap_unimpl_060() {
+                    cpu.pc = cpu.pc.wrapping_add(2); // skip the displacement word
+                    return cpu.take_fp_unimp_060(bus, 0);
+                }
+                return cpu.exec_fdbcc(bus, ea_reg, cond);
+            }
+            if ea_mode == 7 && (2..=4).contains(&ea_reg) {
+                let imm_words = match ea_reg {
+                    2 => 1,
+                    3 => 2,
+                    _ => 0,
+                };
+                // FTRAPcc was dropped from 68060 silicon.
+                if cpu.trap_unimpl_060() {
+                    cpu.pc = cpu.pc.wrapping_add(2 * imm_words);
+                    return cpu.take_fp_unimp_060(bus, 0);
+                }
+                return cpu.exec_ftrapcc(bus, cond, imm_words);
+            }
+            // FScc was dropped from 68060 silicon.
+            if cpu.trap_unimpl_060() {
+                return cpu.fpu_060_scc_trap(bus, ea_mode, ea_reg);
+            }
+            return cpu.exec_fscc(bus, ea_mode, ea_reg, cond);
         }
-        _ => 0,
-    };
-    if cpu.faulted()
-        && let Some(saved) = rollback
-    {
-        (
-            cpu.fpr,
-            cpu.fpcr,
-            cpu.fpsr,
-            cpu.fpiar,
-            cpu.fpu_just_reset,
-            cpu.fpu_exception_pending,
-            cpu.fpu_040,
-        ) = saved;
-    }
-    if cycles != 0 {
-        return cycles;
-    }
 
+        // FBcc.W: 1111 0010 10cc cccc (0xF280-0xF2BF)
+        // FBcc.L: 1111 0010 11cc cccc (0xF2C0-0xF2FF)
+        if (opcode & 0xFF80) == 0xF280 {
+            if fpu_disabled_060 {
+                return cpu.take_fp_disabled_060(bus);
+            }
+            if let Some(cycles) = cpu.fpu_take_pending_exception(bus) {
+                return cycles;
+            }
+        }
+        // FBcc, FNOP included, likewise reports a held 68040 exception.
+        if (opcode & 0xFF80) == 0xF280
+            && let Some(cycles) = cpu.fpu_040_pre_instruction(bus)
+        {
+            return cycles;
+        }
+        if (opcode & 0xFFC0) == 0xF280 {
+            // FBcc.W - 16-bit displacement
+            let cond = (opcode & 0x3F) as u8;
+            let disp = cpu.read_imm_16(bus) as i16 as i32;
+            if let Some(cycles) = cpu.fpu_bsun_exception(bus, cond) {
+                return cycles;
+            }
+            return cpu.exec_fbcc(cond, disp);
+        }
+        if (opcode & 0xFFC0) == 0xF2C0 {
+            // FBcc.L - 32-bit displacement
+            let cond = (opcode & 0x3F) as u8;
+            let disp = cpu.read_imm_32(bus) as i32;
+            if let Some(cycles) = cpu.fpu_bsun_exception(bus, cond) {
+                return cycles;
+            }
+            return cpu.exec_fbcc(cond, disp);
+        }
+
+        // An access error stacks the integer restart state during the bus
+        // access. Discard any subsequent FPU writes based on the failed read
+        // before the handler can observe them. Keep this off the register path.
+        let rollback = if cpu.cpu_type == CpuType::M68040 && (opcode & 0x38) >= 0x10 {
+            Some((
+                cpu.fpr,
+                cpu.fpcr,
+                cpu.fpsr,
+                cpu.fpiar,
+                cpu.fpu_just_reset,
+                cpu.fpu_exception_pending,
+                cpu.fpu_040,
+            ))
+        } else {
+            None
+        };
+        let cycles = match sub {
+            0x2 => cpu.exec_fpu_op0(bus, opcode),
+            0x3 => {
+                // FSAVE takes predecrement or control alterable EAs, FRESTORE
+                // postincrement or control (incl. PC-relative); anything else
+                // is an undefined F-line encoding.
+                let m = ((opcode >> 3) & 7) as u8;
+                let r = (opcode & 7) as u8;
+                let valid = if (opcode & 0x40) == 0 {
+                    m == 2 || (4..=6).contains(&m) || (m == 7 && r <= 1)
+                } else {
+                    m == 2 || m == 3 || m == 5 || m == 6 || (m == 7 && r <= 3)
+                };
+                if !valid {
+                    return exception_1111(cpu, opcode);
+                }
+                cpu.exec_fpu_op1(bus, opcode)
+            }
+            _ => 0,
+        };
+        if cpu.faulted()
+            && let Some(saved) = rollback
+        {
+            (
+                cpu.fpr,
+                cpu.fpcr,
+                cpu.fpsr,
+                cpu.fpiar,
+                cpu.fpu_just_reset,
+                cpu.fpu_exception_pending,
+                cpu.fpu_040,
+            ) = saved;
+        }
+        if cycles != 0 {
+            return cycles;
+        }
+    }
     // Unknown/unsupported coprocessor instruction on a CPU with coprocessor interface:
     // Return FLINE_TRAP_SENTINEL for interception. This allows HLE to handle FPU probes
     // on FPU-less CPUs like 68LC040 without looping in the exception handler.
@@ -3423,6 +3406,7 @@ fn exception_1111(_cpu: &mut CpuCore, _opcode: u16) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::{vec, vec::Vec};
     use std::collections::VecDeque;
 
     #[derive(Debug, PartialEq, Eq)]
