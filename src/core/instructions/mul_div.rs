@@ -329,11 +329,15 @@ impl CpuCore {
             // V set and C cleared on every model; N and Z are undefined.
             self.v_flag = 0x80;
             self.c_flag = 0;
-            if self.sst_m68000_compat || matches!(self.cpu_type, CpuType::M68000 | CpuType::M68010)
+            if self.sst_m68000_compat
+                || matches!(
+                    self.cpu_type,
+                    CpuType::M68000 | CpuType::M68010 | CpuType::M68EC020 | CpuType::M68020
+                )
             {
-                // The 68000 and 68010 set N and clear Z (vAmigaTS addrerr30,
-                // photographed on an A500 with a 68000 and with a 68010; the
-                // MAME-derived SingleStepTests fixtures agree for the 68000).
+                // vAmigaTS addrerr30 measured N set and Z clear on the 68000
+                // and 68010. For the 020 family follow FS-UAE 3.2.35
+                // CPUEMU_21 op_80fc for these architecturally undefined flags.
                 self.n_flag = 0x80;
                 self.not_z_flag = 1; // Z=0
             }
