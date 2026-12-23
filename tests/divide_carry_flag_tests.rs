@@ -156,3 +156,25 @@ fn most_negative_dividend_by_minus_one_overflows_on_every_model() {
         assert_ne!(sr & SR_X, 0, "{cpu_type:?}: X kept");
     }
 }
+
+// FS-UAE 3.2.35 CPUEMU_21 op_80fc. The architecture leaves N and Z
+// undefined on overflow. Match the reference choice on the 020 family.
+#[test]
+fn divu_word_overflow_020_matches_uae_condition_codes() {
+    for model in [CpuType::M68EC020, CpuType::M68020] {
+        for (dividend, initial, result, flags) in [
+            (0x0001_0000, 0x15, 0x0001_0000, 0x1a),
+            (0x0001_0000, 0x00, 0x0001_0000, 0x0a),
+            (0x0000_ffff, 0x17, 0x0000_ffff, 0x18),
+            (0x0000_0000, 0x0b, 0x0000_0000, 0x04),
+        ] {
+            let (mut cpu, mut bus) = setup(model, &[0x80fc, 1, 0x4e71, 0x4e71]);
+            cpu.set_d(0, dividend);
+            cpu.set_sr(0x2700 | initial);
+            step(&mut cpu, &mut bus);
+            assert_eq!(cpu.pc, PC + 4);
+            assert_eq!(cpu.d(0), result);
+            assert_eq!(cpu.get_sr() & 0x1f, flags, "{model:?}: {dividend:#x}");
+        }
+    }
+}
