@@ -73,7 +73,6 @@ const fn locked(calculate: i32, lead: i32, base: i32) -> Times {
 /// Clocks at which the stages of the integer unit and of the floating-point
 /// unit become free.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Pipeline040 {
     calculate: i64,
     /// The instruction in the `<ea>` fetch stage moves on.
@@ -85,7 +84,6 @@ pub struct Pipeline040 {
     /// Results of FP0-FP7.
     fpu_registers: [i64; 8],
     /// The last `DBcc` that looped.
-    #[cfg_attr(feature = "serde", serde(default))]
     looped: i64,
 }
 
@@ -743,6 +741,7 @@ impl CpuCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
     const ONE: Times = times(1, 0, 1);
 
