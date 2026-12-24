@@ -382,13 +382,6 @@ impl CpuCore {
         Ok(self.fpu_040_hold_exception(cycles, w2, src.value, &registers))
     }
 
-    /// [`Self::fpu_040_fetched_source`] for the decoded batch loop: false,
-    /// with nothing done, when the operand is the FPSP's.
-    #[inline]
-    pub(super) fn fpu_040_source_decoded(&mut self, w2: u16, raw: RawSource) -> bool {
-        self.fpu_040_fetched_source(w2, raw).is_ok()
-    }
-
     /// A general instruction with a register source (the command word
     /// already consumed and the opmode known to exist).
     pub(super) fn fpu_040_register_source<B: AddressBus>(
