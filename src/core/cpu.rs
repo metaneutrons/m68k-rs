@@ -199,7 +199,7 @@ pub struct CpuCore {
     /// 6.1 and 6.2, M68040UM 9.5, M68060UM 6.5). FSAVE and FRESTORE do
     /// not report it: FSAVE moves it into the state frame, and FRESTORE
     /// loads it from one.
-    pub(crate) fpu_exception_pending: u8,
+    pub fpu_exception_pending: u8,
     /// The 68060 FPU's EXCP state: the exception frame FSAVE writes next,
     /// from the exception that put the FPU in that state or from an
     /// FRESTORE, whether or not the exception has been taken yet
@@ -320,16 +320,16 @@ pub struct CpuCore {
     /// data cycle (mmu.library emulates lazily-zeroed pages this way); this
     /// restart-model core re-executes the instruction and substitutes the
     /// value on its matching data read.
-    pub(crate) mmu_read_override: Option<(u32, u32)>,
+    pub mmu_read_override: Option<(u32, u32)>,
     /// One-shot suppressed data write: the DF-cleared write-fault analogue
     /// of `mmu_read_override` -- the re-executed instruction's write to
     /// this logical address is discarded (the handler already completed or
     /// absorbed it).
-    pub(crate) mmu_write_suppress: Option<u32>,
+    pub mmu_write_suppress: Option<u32>,
     /// Data value of the most recent data write, captured so a write fault
     /// can stack it in the 030 frame's data output buffer (the handler
     /// completes the write from there).
-    pub(crate) pending_fault_wdata: u32,
+    pub pending_fault_wdata: u32,
     /// Handler-entry state captured when a mid-instruction fault dispatch
     /// completes: (PC, SR, D0-D7/A0-A7). The aborted instruction's
     /// remaining execution is suppressed via `faulted()` on the bus side,
@@ -444,7 +444,7 @@ pub struct CpuCore {
     /// Timing state of the per-model pipeline models that is not public
     /// API. Kept at its original index so an earlier positional save
     /// restores.
-    pub(crate) timing_ext: crate::core::timing_ext::TimingExt,
+    pub timing_ext: crate::core::timing_ext::TimingExt,
 
     /// Separate program translations. Older saves start with a cold instruction bank.
     pub instruction_atc: crate::mmu::Atc,
