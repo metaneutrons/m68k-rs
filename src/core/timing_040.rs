@@ -74,17 +74,17 @@ const fn locked(calculate: i32, lead: i32, base: i32) -> Times {
 /// unit become free.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pipeline040 {
-    calculate: i64,
+    pub calculate: i64,
     /// The instruction in the `<ea>` fetch stage moves on.
-    fetch: i64,
-    execute: i64,
-    conversion: i64,
-    fpu_execute: i64,
-    normalization: i64,
+    pub fetch: i64,
+    pub execute: i64,
+    pub conversion: i64,
+    pub fpu_execute: i64,
+    pub normalization: i64,
     /// Results of FP0-FP7.
-    fpu_registers: [i64; 8],
+    pub fpu_registers: [i64; 8],
     /// The last `DBcc` that looped.
-    looped: i64,
+    pub looped: i64,
 }
 
 impl Default for Pipeline040 {
