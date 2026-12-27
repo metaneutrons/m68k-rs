@@ -5,7 +5,6 @@
 /// sign+exponent word and a 64-bit mantissa whose bit 63 is the explicit
 /// integer bit (this is NOT IEEE-implicit-bit form).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FloatX80 {
     /// Explicit 64-bit significand, including the integer bit at bit 63.
     pub mantissa: u64,

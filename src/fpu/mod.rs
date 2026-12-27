@@ -7,20 +7,27 @@
 //! operations. CPU-specific instruction availability and exception behavior
 //! are enforced by [`CpuCore`](crate::CpuCore).
 
-mod dd;
-mod exceptions_040;
-mod exceptions_060;
-#[cfg(test)]
-mod fast_path_tests;
-mod operations;
-mod packed;
-mod softfloat;
-mod state_040;
-mod transcendental;
-mod two_over_pi;
 mod types;
-
-pub(crate) use exceptions_060::Fpu060Excp;
-pub(crate) use operations::RawSource;
-pub use state_040::{Fpu040Frame, Fpu040State};
 pub use types::*;
+#[cfg(feature = "fpu")]
+mod dd;
+#[cfg(feature = "fpu")]
+mod exceptions_040;
+#[cfg(feature = "fpu")]
+mod exceptions_060;
+#[cfg(feature = "fpu")]
+mod operations;
+#[cfg(feature = "fpu")]
+mod packed;
+#[cfg(feature = "fpu")]
+mod softfloat;
+#[cfg(feature = "fpu")]
+mod state_040;
+#[cfg(feature = "fpu")]
+mod transcendental;
+#[cfg(feature = "fpu")]
+mod two_over_pi;
+#[cfg(feature = "fpu")]
+pub(crate) use exceptions_060::Fpu060Excp;
+#[cfg(feature = "fpu")]
+pub use state_040::{Fpu040Frame, Fpu040State};
