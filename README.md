@@ -21,6 +21,11 @@ API and leaves the batch and JIT sources outside the build.
   instruction retires. Entry clocks are included. An interrupt that wakes
   STOP enters the handler without executing its first opcode.
 
+- `CpuCore` is cloneable at instruction boundaries. Its persistent latches,
+  translation entries and timing state are available to the
+  [desktop codec](https://github.com/metaneutrons/rumiga/blob/main/desktop/src/state/v1/cpu.rs). File formats and
+  serialization dependencies belong to the host.
+
 ## Verification
 
 Run the following checks on the integration branch. Run the full upstream
