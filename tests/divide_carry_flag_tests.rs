@@ -93,6 +93,34 @@ fn word_divide_by_zero_stacks_a_cleared_carry() {
     }
 }
 
+// A1200 vAmigaTS frame020_10 and trace020_17. DIVU.W by zero
+// reports N/Z for the high word of the original dividend and sets V.
+#[test]
+fn divu_word_by_zero_stacks_020_flags() {
+    for model in [CpuType::M68020, CpuType::M68EC020] {
+        for (dividend, flags) in [
+            (1, 0x06),
+            (0x0000_ffff, 0x06),
+            (0x0001_0000, 0x02),
+            (0x7fff_ffff, 0x02),
+            (0x8000_0000, 0x0a),
+        ] {
+            for x in [0, SR_X] {
+                let (mut cpu, mut bus) = setup(model, &[0x80fc, 0, 0x4e71]); // DIVU.W #0,D0
+                cpu.set_d(0, dividend);
+                cpu.set_sr(0x270f | x);
+                step(&mut cpu, &mut bus);
+                assert_eq!(cpu.pc, HANDLER);
+                assert_eq!(bus.read_word(cpu.sp()), 0x2700 | x | flags);
+                assert_eq!(bus.read_long(cpu.sp() + 2), PC + 4);
+                assert_eq!(bus.read_word(cpu.sp() + 6), 0x2014);
+                assert_eq!(bus.read_long(cpu.sp() + 8), PC);
+                assert_eq!(cpu.d(0), dividend);
+            }
+        }
+    }
+}
+
 #[test]
 fn long_divide_by_zero_stacks_a_cleared_carry() {
     // DIVU.L D1,D0 / DIVS.L D1,D0 / DIVUL.L D1,D2:D0 / DIVSL.L D1,D2:D0.

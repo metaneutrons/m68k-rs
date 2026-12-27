@@ -188,7 +188,12 @@ fn zero_divide_is_traced_after_its_exception_before_the_68040() {
         if is_040_or_060(cpu_type) {
             assert_only_exception(&cpu, &mut bus, cpu_type, 5, 0xa700);
         } else {
-            assert_exception_then_trace(&cpu, &mut bus, cpu_type, 5, 0xa700);
+            let sr = if cpu_type == CpuType::M68020 {
+                0xa706
+            } else {
+                0xa700
+            };
+            assert_exception_then_trace(&cpu, &mut bus, cpu_type, 5, sr);
         }
     }
 }
