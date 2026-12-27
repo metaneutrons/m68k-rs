@@ -297,9 +297,15 @@ impl CpuCore {
             if m68000 {
                 self.internal_cycles(8);
             }
-            // The divider never runs, but C is cleared before the frame is
-            // stacked (M68000PRM DIVU: "C - always cleared").
-            self.c_flag = 0;
+            // On the 020, DIVU.W by zero leaves V set and N/Z reflect
+            // the upper word of the dividend. X survives (vAmigaTS
+            // frame020_10 and WinUAE 07491870 divbyzero_special).
+            if matches!(self.cpu_type, CpuType::M68020 | CpuType::M68EC020) {
+                self.set_logic_flags(dst >> 16, Size::Word);
+                self.v_flag = crate::core::cpu::VFLAG_SET;
+            } else {
+                self.c_flag = 0;
+            }
             return self.exception_zero_divide(bus);
         }
 
