@@ -3157,17 +3157,9 @@ impl CpuCore {
 
     /// Set Status Register (decomposes to flags) with stack banking.
     pub fn set_sr(&mut self, sr: u16) {
-        let sr = sr & self.sr_mask as u16;
-        self.t1_flag = (sr as u32) & 0x8000;
-        self.t0_flag = (sr as u32) & 0x4000;
-        self.int_mask = (sr as u32) & 0x0700;
-        self.set_ccr_internal(sr as u8);
-        // Set S and M with banking (M must be 0 when S=0)
-        let mut sm = ((sr >> 11) & 6) as u32;
-        if (sm & SFLAG_SET) == 0 {
-            sm &= !MFLAG_SET;
-        }
-        self.set_sm_flag(sm);
+        self.backup_sp();
+        self.set_sr_noint_nosp(sr);
+        self.restore_sp();
     }
 
     /// Set SR without interrupt check or stack pointer change.
@@ -3177,11 +3169,9 @@ impl CpuCore {
         self.t0_flag = (sr as u32) & 0x4000;
         self.int_mask = (sr as u32) & 0x0700;
         self.set_ccr_internal(sr as u8);
-        let mut sm = ((sr >> 11) & 6) as u32;
-        if (sm & SFLAG_SET) == 0 {
-            sm &= !MFLAG_SET;
-        }
-        self.set_sm_flag_nosp(sm);
+        // User mode always selects USP, but M still selects the supervisor
+        // stack on the next exception (MC68020UM 2.1.3).
+        self.set_sm_flag_nosp(u32::from((sr >> 11) & 6));
     }
 
     /// Internal CCR setter.

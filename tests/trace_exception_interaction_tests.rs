@@ -232,3 +232,34 @@ fn completed_instruction_is_still_traced() {
         assert_eq!(bus.read_long(cpu.sp() + 2), PC + 2, "{cpu_type:?}");
     }
 }
+
+/// vAmigaTS trace020_20/21 on a stock A1200. RTE restores T1 in user
+/// mode. The NOP traces on the supervisor stack selected by the saved M bit.
+#[test]
+fn rte_preserves_user_m_bit_for_the_next_trace() {
+    const MSP: u32 = 0x0d00;
+    for model in [CpuType::M68EC020, CpuType::M68020] {
+        for (sr, stack) in [(0x8000, SSP), (0x9000, MSP)] {
+            let (mut cpu, mut bus) = setup(model, &[0x4e73, 0x4e71], 0x2700);
+            cpu.sp[0] = USP;
+            cpu.sp[6] = MSP;
+            cpu.set_a(7, SSP - 8);
+            bus.write_word(SSP - 8, sr);
+            bus.write_long(SSP - 6, PC + 2);
+            bus.write_word(SSP - 2, 0);
+
+            step(&mut cpu, &mut bus);
+            assert_eq!(cpu.pc, PC + 2);
+            assert_eq!(cpu.a(7), USP);
+            assert_eq!(cpu.get_sr(), sr);
+
+            step(&mut cpu, &mut bus);
+            assert_eq!(cpu.pc, TRACE_HANDLER);
+            assert_eq!(cpu.a(7), stack - 12);
+            assert_eq!(bus.read_word(stack - 12), sr);
+            assert_eq!(bus.read_long(stack - 10), PC + 4);
+            assert_eq!(bus.read_word(stack - 6), 0x2024);
+            assert_eq!(bus.read_long(stack - 4), PC + 2);
+        }
+    }
+}
