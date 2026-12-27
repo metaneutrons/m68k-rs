@@ -28,6 +28,18 @@ impl CpuCore {
         }
     }
 
+    fn finish_immediate_ccr_write<B: AddressBus>(&mut self, bus: &mut B, ccr: u8) -> i32 {
+        // On the 68020 even ANDI #$ff,CCR synchronizes the pipeline
+        // and triggers a pending T0 trace (vAmigaTS trace020_13).
+        if matches!(self.cpu_type, CpuType::M68020 | CpuType::M68EC020) {
+            self.trace_t0_sr_write();
+        }
+        self.set_ccr(ccr);
+        self.internal_cycles(8);
+        self.full_prefetch(bus);
+        self.status_immediate_cycles()
+    }
+
     fn finish_immediate_sr_write<B: AddressBus>(&mut self, bus: &mut B, sr: u16) {
         if self.cpu_type == CpuType::M68000 {
             // On the 68000 the SR mutation happens after the status-op
@@ -118,12 +130,7 @@ impl CpuCore {
     pub fn exec_andi_ccr<B: AddressBus>(&mut self, bus: &mut B) -> i32 {
         let imm = self.read_status_immediate(bus) as u8;
         let ccr = self.get_ccr() & imm;
-        self.set_ccr(ccr);
-        // Status modification spends 8 internal clocks before discarding and
-        // refilling the prefetch queue.
-        self.internal_cycles(8);
-        self.full_prefetch(bus);
-        self.status_immediate_cycles()
+        self.finish_immediate_ccr_write(bus, ccr)
     }
 
     /// Execute ANDI to SR.
@@ -206,12 +213,7 @@ impl CpuCore {
     pub fn exec_ori_ccr<B: AddressBus>(&mut self, bus: &mut B) -> i32 {
         let imm = self.read_status_immediate(bus) as u8;
         let ccr = self.get_ccr() | imm;
-        self.set_ccr(ccr);
-        // Status modification spends 8 internal clocks before discarding and
-        // refilling the prefetch queue.
-        self.internal_cycles(8);
-        self.full_prefetch(bus);
-        self.status_immediate_cycles()
+        self.finish_immediate_ccr_write(bus, ccr)
     }
 
     /// Execute ORI to SR.
@@ -292,12 +294,7 @@ impl CpuCore {
     pub fn exec_eori_ccr<B: AddressBus>(&mut self, bus: &mut B) -> i32 {
         let imm = self.read_status_immediate(bus) as u8;
         let ccr = self.get_ccr() ^ imm;
-        self.set_ccr(ccr);
-        // Status modification spends 8 internal clocks before discarding and
-        // refilling the prefetch queue.
-        self.internal_cycles(8);
-        self.full_prefetch(bus);
-        self.status_immediate_cycles()
+        self.finish_immediate_ccr_write(bus, ccr)
     }
 
     /// Execute EORI to SR.
