@@ -206,6 +206,7 @@ mod tests {
     use crate::core::ea::AddressingMode;
     use crate::core::memory::AddressBus;
     use crate::core::types::CpuType;
+    use alloc::{vec, vec::Vec};
 
     #[derive(Debug, PartialEq, Eq)]
     enum Event {
