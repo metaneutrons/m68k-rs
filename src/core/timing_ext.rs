@@ -44,20 +44,20 @@ impl InsnWords {
 
 /// Timing state. Public fields influence subsequent instructions.
 #[derive(Default, Clone, Debug)]
-pub(crate) struct TimingExt {
+pub struct TimingExt {
     /// 68020 and 68030: the data accesses of the current instruction, as the
     /// host reports them.
     pub(crate) data_stall: super::memory::DataStall,
     /// 68020 and 68030: clocks the last write still holds the bus.
-    pub(crate) write_held: i32,
+    pub write_held: i32,
     /// Pipeline of the 68040.
-    pub(crate) pipeline_040: Pipeline040,
+    pub pipeline_040: Pipeline040,
     /// 68020, 68030, 68040 and 68060: extension words of the executing
     /// instruction.
     pub(crate) words: InsnWords,
     /// 68030: the tail of the previous instruction, which the head of the
     /// next one overlaps (MC68030UM 11.3.2).
-    pub(crate) overlap_tail: i32,
+    pub overlap_tail: i32,
     /// 68060: the FPU, the register stalls, the fetch and the loads and
     /// stores; next to the public `CpuCore::oep060`.
     pub(crate) oep060: Pipeline060,

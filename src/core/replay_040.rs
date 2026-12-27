@@ -27,17 +27,17 @@ const MAX_PENDING: usize = 32;
 /// One operand access, at the address and size the instruction asked for: an
 /// operand split at a page boundary is still one access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Access040 {
-    pub(crate) write: bool,
-    pub(crate) size: u8,
-    pub(crate) address: u32,
+pub struct Access040 {
+    pub write: bool,
+    pub size: u8,
+    pub address: u32,
     /// The value read, or the value to write.
-    pub(crate) value: u32,
+    pub value: u32,
 }
 
 impl Access040 {
     #[inline]
-    pub(crate) fn read(address: u32, size: u8, value: u32) -> Self {
+    pub fn read(address: u32, size: u8, value: u32) -> Self {
         Self {
             write: false,
             size,
@@ -47,7 +47,7 @@ impl Access040 {
     }
 
     #[inline]
-    pub(crate) fn write(address: u32, size: u8, value: u32) -> Self {
+    pub fn write(address: u32, size: u8, value: u32) -> Self {
         Self {
             write: true,
             ..Self::read(address, size, value)
@@ -61,25 +61,25 @@ impl Access040 {
 
 /// What the restarted instruction at `pc` has already done.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Restart {
+pub struct Restart {
     /// Whole split store and number of bytes already committed to the bus.
-    prefix: Option<(Access040, u8)>,
-    pc: u32,
-    log: Vec<Access040>,
+    pub prefix: Option<(Access040, u8)>,
+    pub pc: u32,
+    pub log: Vec<Access040>,
     /// A write absorbed through a frame this core has no log for (software
     /// moved or built it): the first write to this address is discarded.
-    absorbed: Option<u32>,
+    pub absorbed: Option<u32>,
 }
 
 /// A restart waiting for the RTE of its stack frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Pending {
-    frame: u32,
-    format: u8,
-    fault_address: u32,
+pub struct Pending {
+    pub frame: u32,
+    pub format: u8,
+    pub fault_address: u32,
     /// The refused write, unless the fault was on another access.
-    refused: Option<Access040>,
-    restart: Restart,
+    pub refused: Option<Access040>,
+    pub restart: Restart,
 }
 
 /// The instruction an access error interrupted, held while its frame is built.
@@ -415,5 +415,73 @@ impl Replay040 {
             .iter()
             .position(|p| (p.frame, p.format) == (frame, format))?;
         Some(self.pending.remove(at))
+    }
+}
+
+impl super::cpu::CpuCore {
+    /// Persistent 68040 restarts at an instruction boundary, excluding the
+    /// working log that is cleared by the next instruction.
+    pub fn restarts_040(&self) -> (Option<&Restart>, &[Pending]) {
+        (self.replay_040.armed.as_ref(), &self.replay_040.pending)
+    }
+
+    /// Restore the restart selected by RTE and the logs awaiting their frames.
+    /// Reject incompatible state before changing the CPU.
+    pub fn restore_restarts_040(&mut self, armed: Option<Restart>, pending: Vec<Pending>) -> bool {
+        if (!self.is_040() && (armed.is_some() || !pending.is_empty()))
+            || pending.len() > MAX_PENDING
+            || pending.iter().any(|entry| !matches!(entry.format, 2 | 7))
+        {
+            return false;
+        }
+        self.replay_040 = Replay040 {
+            unusual: armed.is_some(),
+            armed,
+            pending,
+            ..Default::default()
+        };
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CpuCore, CpuType};
+
+    fn restored(cpu: &CpuCore) -> CpuCore {
+        let (armed, pending) = cpu.restarts_040();
+        let mut copy = CpuCore::new();
+        assert!(!copy.restore_restarts_040(armed.cloned(), pending.to_vec()));
+        copy.set_cpu_type(CpuType::M68040);
+        assert!(copy.restore_restarts_040(armed.cloned(), pending.to_vec()));
+        copy
+    }
+
+    #[test]
+    fn a_restart_survives_save_points_on_both_sides_of_rte() {
+        let mut cpu = CpuCore::new();
+        cpu.set_cpu_type(CpuType::M68040);
+        let read = Access040::read(0x5000, 4, 17);
+        let write = Access040::write(0x5000, 4, 18);
+        let log = &mut cpu.replay_040;
+        log.begin(0x100);
+        log.completed(read);
+        log.refuse(write);
+        let fault = log.interrupt();
+        log.fault(fault, 0x800, 0x100, write.address);
+        let mut handler = restored(&cpu);
+        handler.replay_040.return_from_fault(
+            0x800,
+            0x100,
+            write.address,
+            Some((write.address, true)),
+        );
+        let mut resumed = restored(&handler);
+        let log = &mut resumed.replay_040;
+        log.begin(0x100);
+        assert_eq!(log.replay(Access040::read(read.address, 4, 0)), Some(17));
+        assert_eq!(log.replay(write), Some(18));
+        assert!(!log.is_replaying());
     }
 }
