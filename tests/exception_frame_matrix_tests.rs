@@ -276,6 +276,48 @@ fn chk_pushes_format_2_on_020_plus() {
     }
 }
 
+// A1200 vAmigaTS frame020_11 and trace020_16, plus boundary cases
+// from WinUAE 07491870 setchkundefinedflags. CHK never changes X.
+#[test]
+fn chk_020_flags_describe_the_value_and_bound_comparison() {
+    for model in [CpuType::M68020, CpuType::M68EC020] {
+        for (opcode, min, max) in [(0x4181, 0x8000, 0x7fff), (0x4101, 0x8000_0000, 0x7fff_ffff)] {
+            for (value, bound, traps, flags) in [
+                (0, 0, false, 0x04),
+                (max, max, false, 0),
+                (1, 0, true, 0x01),
+                (u32::MAX, 0, true, 0x09),
+                (min, 0, true, 0x0b),
+                (max, min, true, 0x02),
+                (0, min, true, 0x04),
+                (min, u32::MAX, true, 0x08),
+                (u32::MAX, min, true, 0x09),
+            ] {
+                let mut bus = TestBus::new(0x10000);
+                let mut cpu = user_mode_cpu(&mut bus, model, 0x1f);
+                bus.write_word(CODE, opcode); // CHK.W or CHK.L D1,D0
+                cpu.set_d(0, value);
+                cpu.set_d(1, bound);
+                step_once(&mut cpu, &mut bus);
+                let sr = if traps {
+                    assert_eq!(cpu.pc, HANDLER);
+                    assert_eq!(bus.read_word(cpu.sp() + 6), 0x2018);
+                    bus.read_word(cpu.sp())
+                } else {
+                    assert_eq!(cpu.pc, CODE + 2);
+                    cpu.get_sr()
+                };
+                assert_eq!(
+                    sr,
+                    0x10 | flags,
+                    "{model:?} {opcode:04x} {value:x} {bound:x}"
+                );
+                assert_eq!(cpu.d(0), value);
+            }
+        }
+    }
+}
+
 /// Integer divide by zero: group-2 frame.
 #[test]
 fn zero_divide_pushes_format_2_on_020_plus() {

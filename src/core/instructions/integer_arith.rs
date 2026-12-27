@@ -720,11 +720,23 @@ impl CpuCore {
             Size::Byte => (self.d(reg) as i8 as i32, bound as i8 as i32),
         };
 
-        // Flags: N reflects sign of Dn, Z cleared, V/C cleared
+        // A1200 vAmigaTS frame020_11 and trace020_16, WinUAE 07491870
+        // setchkundefinedflags. On a 020 trap, V/C come from bound - Dn
+        // at operand width. N/Z describe Dn itself. X is unchanged.
+        let is_020 = matches!(self.cpu_type, CpuType::M68020 | CpuType::M68EC020);
+        if is_020 && (val < 0 || val > limit) {
+            self.set_cmp_flags(
+                val as u32,
+                limit as u32,
+                limit.wrapping_sub(val) as u32,
+                size,
+            );
+        } else {
+            self.v_flag = 0;
+            self.c_flag = 0;
+        }
         self.n_flag = if val < 0 { 0x80 } else { 0 };
-        self.not_z_flag = 1; // Z cleared
-        self.v_flag = 0;
-        self.c_flag = 0;
+        self.not_z_flag = if is_020 { val as u32 } else { 1 };
 
         if self.cpu_type == CpuType::M68010 && (val > limit || val < 0) {
             // A trapping CHK on the 68010 reads the word after the
