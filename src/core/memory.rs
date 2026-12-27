@@ -545,9 +545,9 @@ pub trait AddressBus {
     }
 
     /// Sample the current interrupt pins and hold the result through the
-    /// target refill. MC68000 JMP and JSR poll after consuming the extension
-    /// words and before the address calculation clocks. Unlike a poll
-    /// qualified by the final transfer, this observes the pins directly.
+    /// remaining transfers. MC68000 JMP and JSR poll after consuming the
+    /// extension words and before the address calculation clocks. MOVEM
+    /// from (An)+ polls before fetching the word following the mask.
     /// A bus without pin timing can keep the default behavior.
     fn ipl_poll_now(&mut self) {}
 

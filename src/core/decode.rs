@@ -1033,10 +1033,9 @@ fn movec_illegal_register<B: AddressBus>(cpu: &mut CpuCore, bus: &mut B, interna
     illegal_instruction(cpu, bus)
 }
 
-// The MC68000 samples the pins after any extension read, before
-// target fetches or stack writes. EA clocks are still queued for
-// the first target fetch and must not be flushed before this poll.
-fn poll_jump_ipl<B: AddressBus>(cpu: &CpuCore, bus: &mut B) {
+// A direct MC68000 poll precedes the next transfer. Do not flush
+// queued EA clocks here. JMP and JSR spend them after sampling IPL.
+fn poll_68000_pins<B: AddressBus>(cpu: &CpuCore, bus: &mut B) {
     if cpu.cpu_type == CpuType::M68000
         && cpu.prefetch_enabled()
         && cpu.run_mode != RUN_MODE_BERR_AERR_RESET
@@ -1946,7 +1945,7 @@ fn dispatch_group_4<B: AddressBus>(cpu: &mut CpuCore, bus: &mut B, opcode: u16) 
                         cpu.odd_flow_target_address_error(bus, addr, stacked_pc);
                         return 50;
                     }
-                    poll_jump_ipl(cpu, bus);
+                    poll_68000_pins(cpu, bus);
                     cpu.change_of_flow = true;
                     let return_pc = cpu.pc;
                     if cpu.cpu_type == CpuType::M68000 {
@@ -1994,7 +1993,7 @@ fn dispatch_group_4<B: AddressBus>(cpu: &mut CpuCore, bus: &mut B, opcode: u16) 
                         cpu.odd_flow_target_address_error(bus, target, cpu.ppc.wrapping_add(2));
                         return 50;
                     }
-                    poll_jump_ipl(cpu, bus);
+                    poll_68000_pins(cpu, bus);
                     cpu.pc = target;
                     // Control-flow EA internal clocks before the target
                     // refill (resolve_ea charged 2 for indexed modes already).
@@ -2083,6 +2082,11 @@ fn dispatch_group_4<B: AddressBus>(cpu: &mut CpuCore, bus: &mut B, opcode: u16) 
                     // MOVEM memory to register
                     if ea_mode == 4 || (ea_mode == 7 && ea_reg > 3) {
                         return illegal_instruction(cpu, bus);
+                    }
+                    // MOVEM.W/L (An)+ samples IPL before the mask refill,
+                    // unlike other sources which poll on the final prefetch.
+                    if ea_mode == 3 {
+                        poll_68000_pins(cpu, bus);
                     }
                     let mask = cpu.read_imm_16(bus);
                     let mode = AddressingMode::decode(ea_mode, ea_reg).unwrap();
@@ -3550,6 +3554,34 @@ mod tests {
         cpu.prefetch_queue = [0x4e71, 0];
         cpu.prefetch_count = 1;
         cpu
+    }
+
+    #[test]
+    fn movem_postincrement_samples_68000_pins_before_the_mask_refill() {
+        // WinUAE 07491870 op_4c98_14 and op_4cd8_14. Only (An)+ polls
+        // directly, before any bus access, for both operand sizes.
+        for opcode in [0x4c98, 0x4cdf, 0x4c90, 0x4cd0, 0x48e7] {
+            for model in [CpuType::M68000, CpuType::M68010] {
+                let mut cpu = m68000_cpu_with_one_prefetch_word();
+                cpu.set_cpu_type(model);
+                cpu.prefetch_queue[0] = 0x000e;
+                cpu.prefetch_count = 1;
+                cpu.set_a(0, 0x4000);
+                cpu.set_a(7, 0x5000);
+                let mut bus = TraceBus::default();
+                dispatch_group_4(&mut cpu, &mut bus, opcode);
+                cpu.top_up_prefetch(&mut bus);
+                let direct = model == CpuType::M68000 && matches!(opcode, 0x4c98 | 0x4cdf);
+                let polls = bus.events.iter().filter(|e| **e == Event::IplNow).count();
+                assert_eq!(polls, usize::from(direct), "{model:?} {opcode:04x}");
+                if direct {
+                    assert!(
+                        bus.events
+                            .starts_with(&[Event::IplNow, Event::ReadWord(0x2002)])
+                    );
+                }
+            }
+        }
     }
 
     #[test]
