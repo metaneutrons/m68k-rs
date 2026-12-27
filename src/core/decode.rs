@@ -1981,6 +1981,15 @@ fn dispatch_group_4<B: AddressBus>(cpu: &mut CpuCore, bus: &mut B, opcode: u16) 
                         cpu.odd_flow_target_address_error(bus, target, cpu.ppc.wrapping_add(2));
                         return 50;
                     }
+                    // The MC68000 samples the pins after any extension
+                    // read but before the internal clocks and target fetches.
+                    // Indexed EA clocks are still queued for the first fetch.
+                    if cpu.cpu_type == CpuType::M68000
+                        && cpu.prefetch_enabled()
+                        && cpu.run_mode != RUN_MODE_BERR_AERR_RESET
+                    {
+                        bus.ipl_poll_now();
+                    }
                     cpu.pc = target;
                     // Control-flow EA internal clocks before the target
                     // refill (resolve_ea charged 2 for indexed modes already).
@@ -3450,6 +3459,7 @@ mod tests {
         WriteWord(u32, u16),
         Sync(u32),
         IplHold,
+        IplNow,
     }
 
     #[derive(Default)]
@@ -3508,6 +3518,10 @@ mod tests {
 
         fn sync(&mut self, cpu_clocks: u32) {
             self.events.push(Event::Sync(cpu_clocks));
+        }
+
+        fn ipl_poll_now(&mut self) {
+            self.events.push(Event::IplNow);
         }
 
         fn ipl_hold_sample(&mut self) {
@@ -3607,6 +3621,58 @@ mod tests {
                 Event::ReadWord(0x2002),
                 Event::ReadWord(0x2004),
             ]
+        );
+    }
+
+    // WinUAE 07491870, cpuemu_13.cpp op_4ed0_14 through op_4efb_14.
+    // The target may require internal clocks, but only absolute long
+    // needs a second extension word from the bus before the poll.
+    #[test]
+    fn m68000_jmp_samples_pins_before_target_calculation_and_refill() {
+        for (opcode, extension, clocks) in [
+            (0x4ed0, 0, 0),
+            (0x4ee8, 0, 2),
+            (0x4ef0, 0, 6),
+            (0x4ef8, 0x2000, 2),
+            (0x4ef9, 0, 0),
+            (0x4efa, 0, 2),
+            (0x4efb, 0, 6),
+        ] {
+            let mut cpu = m68000_cpu_with_one_prefetch_word();
+            cpu.dar[8] = 0x2000;
+            cpu.prefetch_queue[0] = extension;
+            let mut bus = TraceBus::with_read_words([0x2000, 0x4e71, 0x4e71]);
+            let cycles = dispatch_group_4(&mut cpu, &mut bus, opcode);
+            let mut expected = Vec::new();
+            if opcode == 0x4ef9 {
+                expected.push(Event::ReadWord(0x2002));
+            }
+            expected.push(Event::IplNow);
+            if clocks != 0 {
+                expected.push(Event::Sync(clocks));
+            }
+            expected.extend([Event::ReadWord(0x2000), Event::ReadWord(0x2002)]);
+            assert_eq!(bus.events, expected, "{opcode:04x}");
+            assert_eq!(
+                cycles,
+                if opcode == 0x4ef9 {
+                    12
+                } else {
+                    8 + clocks as i32
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn m68010_jmp_keeps_its_existing_refill() {
+        let mut cpu = m68010_cpu_with_one_prefetch_word();
+        cpu.dar[8] = 0x3000;
+        let mut bus = TraceBus::default();
+        dispatch_group_4(&mut cpu, &mut bus, 0x4ed0);
+        assert_eq!(
+            bus.events,
+            [Event::ReadWord(0x3000), Event::ReadWord(0x3002)]
         );
     }
 
