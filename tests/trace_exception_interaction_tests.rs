@@ -130,6 +130,33 @@ fn assert_exception_then_trace(
     assert_eq!(bus.read_word(trap_frame), traced_sr, "{tag}: trap frame SR");
 }
 
+// vAmigaTS trace020_13 on an A1200 traces even ANDI #$ff,CCR.
+#[test]
+fn t0_traces_immediate_ccr_writes_on_the_020() {
+    for model in [CpuType::M68020, CpuType::M68EC020] {
+        for (opcode, imm, saved) in [
+            (0x023c, 0x00ff, 0x6700), // ANDI, no bit changes
+            (0x003c, 0x0011, 0x6711), // ORI
+            (0x0a3c, 0x0006, 0x6706), // EORI
+        ] {
+            let (mut cpu, mut bus) = setup(model, &[opcode, imm, 0x4e71], 0x6700);
+            step(&mut cpu, &mut bus);
+            assert_only_exception(&cpu, &mut bus, model, 9, saved);
+            assert_eq!(bus.read_long(cpu.sp() + 2), PC + 4);
+            assert_eq!(bus.read_word(cpu.sp() + 6), 0x2024);
+            assert_eq!(bus.read_long(cpu.sp() + 8), PC);
+        }
+
+        // MOVE D0,CCR does not synchronize the pipeline.
+        let (mut cpu, mut bus) = setup(model, &[0x44c0, 0x4e71], 0x6700);
+        cpu.set_d(0, 0x11);
+        step(&mut cpu, &mut bus);
+        assert_eq!(cpu.pc, PC + 2);
+        assert_eq!(cpu.get_sr(), 0x6711);
+        assert_eq!(cpu.sp(), SSP);
+    }
+}
+
 #[test]
 fn illegal_instruction_is_not_traced() {
     for cpu_type in ALL_CPUS {
