@@ -544,6 +544,13 @@ pub trait AddressBus {
         self.ipl_hold_sample();
     }
 
+    /// Sample the current interrupt pins and hold the result through the
+    /// target refill. MC68000 JMP and JSR poll after consuming the extension
+    /// words and before the address calculation clocks. Unlike a poll
+    /// qualified by the final transfer, this observes the pins directly.
+    /// A bus without pin timing can keep the default behavior.
+    fn ipl_poll_now(&mut self) {}
+
     /// Sample IPL at the current internal-cycle boundary and hold that fresh
     /// sample for the next instruction-boundary interrupt decision. Unlike
     /// `ipl_hold_sample`, this must not reuse a preceding bus access's sample.
