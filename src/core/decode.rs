@@ -1033,6 +1033,18 @@ fn movec_illegal_register<B: AddressBus>(cpu: &mut CpuCore, bus: &mut B, interna
     illegal_instruction(cpu, bus)
 }
 
+// The MC68000 samples the pins after any extension read, before
+// target fetches or stack writes. EA clocks are still queued for
+// the first target fetch and must not be flushed before this poll.
+fn poll_jump_ipl<B: AddressBus>(cpu: &CpuCore, bus: &mut B) {
+    if cpu.cpu_type == CpuType::M68000
+        && cpu.prefetch_enabled()
+        && cpu.run_mode != RUN_MODE_BERR_AERR_RESET
+    {
+        bus.ipl_poll_now();
+    }
+}
+
 fn dispatch_group_4<B: AddressBus>(cpu: &mut CpuCore, bus: &mut B, opcode: u16) -> i32 {
     let subop = (opcode >> 8) & 0xF;
     let ea_mode = ((opcode >> 3) & 7) as u8;
@@ -1934,6 +1946,7 @@ fn dispatch_group_4<B: AddressBus>(cpu: &mut CpuCore, bus: &mut B, opcode: u16) 
                         cpu.odd_flow_target_address_error(bus, addr, stacked_pc);
                         return 50;
                     }
+                    poll_jump_ipl(cpu, bus);
                     cpu.change_of_flow = true;
                     let return_pc = cpu.pc;
                     if cpu.cpu_type == CpuType::M68000 {
@@ -1981,15 +1994,7 @@ fn dispatch_group_4<B: AddressBus>(cpu: &mut CpuCore, bus: &mut B, opcode: u16) 
                         cpu.odd_flow_target_address_error(bus, target, cpu.ppc.wrapping_add(2));
                         return 50;
                     }
-                    // The MC68000 samples the pins after any extension
-                    // read but before the internal clocks and target fetches.
-                    // Indexed EA clocks are still queued for the first fetch.
-                    if cpu.cpu_type == CpuType::M68000
-                        && cpu.prefetch_enabled()
-                        && cpu.run_mode != RUN_MODE_BERR_AERR_RESET
-                    {
-                        bus.ipl_poll_now();
-                    }
+                    poll_jump_ipl(cpu, bus);
                     cpu.pc = target;
                     // Control-flow EA internal clocks before the target
                     // refill (resolve_ea charged 2 for indexed modes already).
@@ -3624,43 +3629,49 @@ mod tests {
         );
     }
 
-    // WinUAE 07491870, cpuemu_13.cpp op_4ed0_14 through op_4efb_14.
-    // The target may require internal clocks, but only absolute long
-    // needs a second extension word from the bus before the poll.
+    // WinUAE 07491870, cpuemu_13.cpp op_4e90_14 through op_4efb_14.
+    // Only absolute long needs an extension read before the pin sample.
     #[test]
-    fn m68000_jmp_samples_pins_before_target_calculation_and_refill() {
-        for (opcode, extension, clocks) in [
-            (0x4ed0, 0, 0),
-            (0x4ee8, 0, 2),
-            (0x4ef0, 0, 6),
-            (0x4ef8, 0x2000, 2),
-            (0x4ef9, 0, 0),
-            (0x4efa, 0, 2),
-            (0x4efb, 0, 6),
+    fn m68000_jmp_and_jsr_sample_pins_before_target_cycles() {
+        for (ea, extension, clocks, return_pc) in [
+            (0x10, 0, 0, 0x2000),
+            (0x28, 0, 2, 0x2002),
+            (0x30, 0, 6, 0x2002),
+            (0x38, 0x2000, 2, 0x2002),
+            (0x39, 0, 0, 0x2004),
+            (0x3a, 0, 2, 0x2002),
+            (0x3b, 0, 6, 0x2002),
         ] {
-            let mut cpu = m68000_cpu_with_one_prefetch_word();
-            cpu.dar[8] = 0x2000;
-            cpu.prefetch_queue[0] = extension;
-            let mut bus = TraceBus::with_read_words([0x2000, 0x4e71, 0x4e71]);
-            let cycles = dispatch_group_4(&mut cpu, &mut bus, opcode);
-            let mut expected = Vec::new();
-            if opcode == 0x4ef9 {
-                expected.push(Event::ReadWord(0x2002));
-            }
-            expected.push(Event::IplNow);
-            if clocks != 0 {
-                expected.push(Event::Sync(clocks));
-            }
-            expected.extend([Event::ReadWord(0x2000), Event::ReadWord(0x2002)]);
-            assert_eq!(bus.events, expected, "{opcode:04x}");
-            assert_eq!(
-                cycles,
-                if opcode == 0x4ef9 {
-                    12
-                } else {
-                    8 + clocks as i32
+            for base in [0x4ec0, 0x4e80] {
+                let opcode = base | ea;
+                let mut cpu = m68000_cpu_with_one_prefetch_word();
+                cpu.dar[8] = 0x2000;
+                cpu.dar[15] = 0x3000;
+                cpu.prefetch_queue[0] = extension;
+                let mut bus = TraceBus::with_read_words([0x2000, 0x4e71, 0x4e71]);
+                let cycles = dispatch_group_4(&mut cpu, &mut bus, opcode);
+                let mut expected = Vec::new();
+                if ea == 0x39 {
+                    expected.push(Event::ReadWord(0x2002));
                 }
-            );
+                expected.push(Event::IplNow);
+                if clocks != 0 {
+                    expected.push(Event::Sync(clocks));
+                }
+                expected.push(Event::ReadWord(0x2000));
+                if base == 0x4e80 {
+                    expected.push(Event::WriteWord(0x2ffc, 0));
+                    expected.push(Event::WriteWord(0x2ffe, return_pc));
+                }
+                expected.push(Event::ReadWord(0x2002));
+                assert_eq!(bus.events, expected, "{opcode:04x}");
+                let overhead = if ea == 0x39 { 4 } else { clocks as i32 };
+                assert_eq!(
+                    cycles,
+                    if base == 0x4e80 { 16 } else { 8 } + overhead,
+                    "{opcode:04x}"
+                );
+            }
         }
     }
 
@@ -3692,6 +3703,7 @@ mod tests {
         assert_eq!(
             bus.events,
             vec![
+                Event::IplNow,
                 Event::ReadWord(0x4000),
                 Event::WriteWord(0x2ffc, 0x0000),
                 Event::WriteWord(0x2ffe, 0x2000),
@@ -3712,7 +3724,7 @@ mod tests {
         cpu.dar_save = cpu.dar;
         cpu.sr_save = cpu.get_sr();
         dispatch_group_4(&mut cpu, &mut bus, 0x4e90);
-        assert_eq!(bus.events.first(), Some(&Event::ReadWord(0x4000)));
+        assert_eq!(&bus.events[..2], &[Event::IplNow, Event::ReadWord(0x4000)]);
         assert_eq!(cpu.dar[15], 0x3000 - 14); // bus error frame only
         assert_eq!(cpu.run_mode, RUN_MODE_BERR_AERR_RESET);
         assert!(!bus.events.contains(&Event::ReadWord(0x4002)));
