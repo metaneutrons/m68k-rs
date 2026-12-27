@@ -99,19 +99,27 @@ impl CpuCore {
                 AddressingMode::AddressIndirect(_)
                 | AddressingMode::Displacement(_)
                 | AddressingMode::Index(_)
-                    if size == Size::Long && !memory_source =>
+                    if size != Size::Long || !memory_source =>
                 {
-                    // MOVE.L with a register or immediate source to (An),
-                    // d16(An) or d8(An,Xn) polls IPL during the write's low
-                    // word (Moira execMove2/5/6 writeOp<POLL> on the long
-                    // branch); with a memory source or smaller sizes the
-                    // poll rides the final prefetch instead (the default).
+                    // WinUAE 07491870 op_1080_14 and op_3140_14. Byte
+                    // and word forms poll just before the destination bus
+                    // cycle. Include any indexed address calculation.
                     let ea = self.resolve_ea(bus, dst_mode, size);
                     if let EaResult::Memory(addr) = ea {
                         destination = Some(addr);
+                        if size != Size::Long
+                            && self.prefetch_enabled()
+                            && self.run_mode != RUN_MODE_BERR_AERR_RESET
+                        {
+                            self.flush_sync(bus);
+                            bus.ipl_poll_now();
+                        }
                         self.write_move_dest_68000(bus, addr, size, value);
                     }
-                    self.ipl_poll_point(bus);
+                    // Long register/immediate stores poll on the low word.
+                    if size == Size::Long {
+                        self.ipl_poll_point(bus);
+                    }
                 }
                 AddressingMode::AbsoluteLong if class2_abs_long => {
                     destination = Some(self.write_move_abs_long_class2(bus, size, value));
@@ -899,6 +907,8 @@ mod tests {
     enum Event {
         ReadWord(u32),
         WriteWord(u32, u16),
+        WriteByte(u32, u8),
+        Pins,
         Sync(u32),
         IplHold,
     }
@@ -923,7 +933,13 @@ mod tests {
                 | u32::from(self.read_word(address.wrapping_add(2)))
         }
 
-        fn write_byte(&mut self, _address: u32, _value: u8) {}
+        fn write_byte(&mut self, address: u32, value: u8) {
+            self.events.push(Event::WriteByte(address, value));
+        }
+
+        fn ipl_poll_now(&mut self) {
+            self.events.push(Event::Pins);
+        }
 
         fn write_word(&mut self, address: u32, value: u16) {
             self.events.push(Event::WriteWord(address, value));
@@ -950,6 +966,49 @@ mod tests {
         cpu.prefetch_queue = [0x4e71, 0];
         cpu.prefetch_count = 1;
         cpu
+    }
+
+    #[test]
+    fn move_polls_68000_pins_at_the_indirect_byte_or_word_write() {
+        use AddressingMode::*;
+        for size in [Size::Byte, Size::Word] {
+            for mode in [
+                AddressIndirect(0),
+                Displacement(0),
+                Index(0),
+                PostIncrement(0),
+                AbsoluteLong,
+            ] {
+                for model in [CpuType::M68000, CpuType::M68010] {
+                    let mut cpu = m68000_cpu_with_one_prefetch_word();
+                    cpu.set_cpu_type(model);
+                    cpu.prefetch_count = 1;
+                    cpu.prefetch_queue[0] = 0;
+                    cpu.set_a(0, 0x1000);
+                    let mut bus = TraceBus::default();
+                    cpu.exec_move(&mut bus, size, DataDirect(0), mode);
+                    let direct = model == CpuType::M68000
+                        && matches!(mode, AddressIndirect(_) | Displacement(_) | Index(_));
+                    assert_eq!(
+                        bus.events.contains(&Event::Pins),
+                        direct,
+                        "{model:?} {mode:?}"
+                    );
+                    if direct {
+                        let write = if size == Size::Byte {
+                            Event::WriteByte(0x1000, 0)
+                        } else {
+                            Event::WriteWord(0x1000, 0)
+                        };
+                        assert!(
+                            bus.events.ends_with(&[Event::Pins, write]),
+                            "{:?}",
+                            bus.events
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
