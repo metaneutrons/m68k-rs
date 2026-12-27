@@ -12,7 +12,7 @@ pub mod instructions;
 pub mod interrupts;
 pub mod memory;
 pub mod registers;
-pub(crate) mod replay_040;
+pub mod replay_040;
 pub mod status;
 pub mod timing;
 pub mod timing_010;
