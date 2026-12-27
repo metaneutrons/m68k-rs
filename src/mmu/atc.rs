@@ -9,25 +9,25 @@
 //! observable descriptor fetches, and software can change a descriptor while
 //! continuing to use the old translation until PFLUSH.
 
-pub(crate) const ATC_ENTRIES: usize = 64;
+pub const ATC_ENTRIES: usize = 64;
 const WAYS: usize = 4;
 const SETS: usize = ATC_ENTRIES / WAYS;
 
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct AtcEntry {
-    pub(crate) page_frame: u32,
-    pub(crate) phys_page: u32,
+pub struct AtcEntry {
+    pub page_frame: u32,
+    pub phys_page: u32,
     /// Permitted access bits, user read/write then supervisor read/write.
     /// Zero denotes an empty slot or an entry with no usable translation.
-    pub(crate) access: u8,
+    pub access: u8,
 }
 
 /// One 040/060 translation bank. Ways are 16 slots apart, so older
 /// direct-mapped saves already have each entry in the correct set.
 #[derive(Debug, Clone)]
 pub struct Atc {
-    pub(crate) entries: [AtcEntry; ATC_ENTRIES],
-    victim: u8,
+    pub entries: [AtcEntry; ATC_ENTRIES],
+    pub victim: u8,
 }
 
 impl Default for Atc {
@@ -151,24 +151,24 @@ impl Atc {
 pub const ATC_030_ENTRIES: usize = 22;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Atc030Entry {
-    valid: bool,
+pub struct Atc030Entry {
+    pub valid: bool,
     /// Function code the translation was made for. The 030 tags every entry
     /// with the access's FC, so user and supervisor, program and data spaces
     /// never share an entry (FCL and SRE can map them differently).
-    fc: u8,
+    pub fc: u8,
     /// Logical page number (`logical >> shift`).
-    page: u32,
+    pub page: u32,
     /// Physical page base (`physical & !page_mask`), with the entry's M bit
     /// in bit 0 (`ATC_030_M`). A page base is always even (the page shift
     /// is at least 1, and a page descriptor's address field starts at bit
     /// 8), so the bit is free, and keeping M there leaves the serialized
     /// layout of the entry unchanged.
-    pub(crate) phys_page: u32,
+    pub phys_page: u32,
     /// Write-protected page: a write must fault, so it misses and re-walks.
-    write_protected: bool,
+    pub write_protected: bool,
     /// Last use, for least-recently-used replacement.
-    stamp: u64,
+    pub stamp: u64,
 }
 
 /// [`Atc030Entry::phys_page`] bit 0: the page descriptor's M bit was set
@@ -200,14 +200,14 @@ const ATC_030_M: u32 = 1;
 /// uninterrupted one would.
 #[derive(Debug, Clone)]
 pub struct Atc030 {
-    entries: [Atc030Entry; ATC_030_ENTRIES],
+    pub entries: [Atc030Entry; ATC_030_ENTRIES],
     /// Most recently used entry, checked first: consecutive accesses mostly
     /// fall in the same page.
-    mru: u8,
+    pub mru: u8,
     /// Use counter behind the entries' stamps.
-    clock: u64,
+    pub clock: u64,
     /// Page shift the entries were made under (0 while empty).
-    shift: u8,
+    pub shift: u8,
     /// Where each (function code, page) was last found, indexed by
     /// [`Self::hint_slot`]. Instruction fetches and data accesses use
     /// different function codes, so the MRU entry changes on almost every
