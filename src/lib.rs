@@ -25,45 +25,26 @@
 //! assert!(matches!(cpu.step(&mut memory), StepResult::Ok { .. }));
 //! ```
 //!
-//! [`CpuCore::step`] and [`CpuCore::execute`] preserve transaction-level bus
-//! ordering and expose internal-clock gaps through [`AddressBus::sync`].
-//! [`CpuCore::run_for_cycles`] retains cycle accounting with lower dispatch
-//! overhead. [`CpuCore::run_for_cycles_with_hook`] additionally lets a host
-//! synchronize devices and IRQ state between instructions, and
-//! [`CpuCore::run_for_cycles_with_boundary_hook`] also reports interrupt
-//! entry, while
-//! [`CpuCore::run_batch`] is an instruction-budgeted throughput path that can
-//! use [`FastMem`].
-//!
-//! # Cargo features
-//!
-//! - `serde` serializes the architectural CPU state for deterministic save
-//!   states. Decode tables, FastMem pointers, and trace caches are deliberately
-//!   omitted and rebuilt after loading.
-//! - `jit` lowers eligible hot traces to native code with Cranelift on
-//!   non-WebAssembly targets. Without it—and on WebAssembly—the same trace
-//!   machinery uses the portable Rust executor.
-//! - `jit-poll-loops` lets the native JIT compile pure memory polls for hosts
-//!   that advance emulated devices between bounded CPU runs, and retire the
-//!   rest of a run's budget once one turn of a poll has returned to its head.
-//! - `jit-no-verifier` disables Cranelift's IR verifier in release builds
-//!   (`not(debug_assertions)`) to reduce JIT compile overhead; debug builds
-//!   always keep verification enabled. Because Cargo features unify across a
-//!   workspace and dependency graph, enabling this feature anywhere applies to
-//!   every release build of `m68k` in that graph.
-//! - `trace-profile` adds opt-in trace and decoded-operation profiling,
-//!   activated at runtime with `M68K_TRACE_PROFILE=1`.
-//!
-//! No features are enabled by default.
 
-#![deny(missing_docs)]
-#![deny(rustdoc::broken_intra_doc_links)]
+#![cfg_attr(not(feature = "std"), no_std)]
+
+#[cfg(all(feature = "std", feature = "no_std"))]
+compile_error!("features `std` and `no_std` are mutually exclusive");
+
+#[cfg(not(any(feature = "std", feature = "no_std")))]
+compile_error!("select exactly one runtime feature: `std` or `no_std`");
+
+#[cfg(all(feature = "fpu", not(feature = "std")))]
+compile_error!("feature `fpu` requires the `std` runtime profile");
+
+extern crate alloc;
+
+#[cfg(test)]
+extern crate std;
 
 pub mod core;
 pub mod dasm;
 pub mod fpu;
-#[cfg(feature = "jit-wasm")]
-pub mod jit_wasm;
 pub mod mmu;
 
 // Re-export the embedding API at the crate root.
@@ -73,10 +54,8 @@ pub use core::cpu::{
     CACR_060_EIC, CACR_060_ESB, CACR_CD, CACR_CED, CACR_CEI, CACR_CI, CACR_ED, CACR_EI, CACR_FD,
     CACR_FI, PCR_060_RESET, PCR_DFP, PCR_EC060_RESET, PCR_ESS,
 };
-pub use core::memory::{
-    AddressBus, FastMem, FastMemRegion, LinearMemoryBus, MAX_FAST_MEM_REGIONS, TrackedMem,
-};
+pub use core::memory::{AddressBus, LinearMemoryBus};
 pub use core::types::{
-    BatchExit, BatchResult, CpuType, CycleBatchControl, CycleBatchExit, CycleBatchResult,
-    CycleBoundaryEvent, HleHandler, NoOpHleHandler, Size, StepResult,
+    CpuType, CycleBatchControl, CycleBatchExit, CycleBatchResult, CycleBoundaryEvent, HleHandler,
+    NoOpHleHandler, Size, StepResult,
 };
