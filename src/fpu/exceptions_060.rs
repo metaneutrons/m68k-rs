@@ -60,7 +60,6 @@ use crate::fpu::FloatX80;
 
 /// The 68060 FPU's EXCP state: what FSAVE writes as the exception frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Fpu060Excp {
     /// V2-V0 of the frame's status word: the vector number less 48, or 7
     /// for an unsupported data type.

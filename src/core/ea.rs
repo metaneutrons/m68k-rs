@@ -426,44 +426,6 @@ impl CpuCore {
         (self.read_imm_16(bus) & 0xFF) as u8
     }
 
-    /// Fetch an opcode for the optimized batch path without participating in
-    /// the 68000/68010 transaction-exact prefetch queue.
-    #[inline]
-    pub(crate) fn read_opcode_16<B: AddressBus>(&mut self, bus: &mut B) -> u16 {
-        let addr = self.pc;
-        if (addr & 1) != 0 {
-            self.trigger_address_error_no_rollback(bus, addr, false, true);
-            return 0;
-        }
-        let mut addr = self.address(addr);
-        if self.has_pmmu && self.pmmu_enabled {
-            match crate::mmu::translate_address(
-                self,
-                bus,
-                addr,
-                /*write=*/ false,
-                self.is_supervisor(),
-                /*instruction=*/ true,
-            ) {
-                Ok(p) => addr = self.address(p),
-                Err(f) => {
-                    self.handle_mmu_fetch_fault(bus, f);
-                    return 0;
-                }
-            }
-        }
-        match bus.try_read_immediate_word(addr) {
-            Ok(v) => {
-                self.pc = self.pc.wrapping_add(2);
-                v
-            }
-            Err(_) => {
-                self.trigger_bus_error_no_rollback(bus, addr, false, true);
-                0
-            }
-        }
-    }
-
     /// Fetch the instruction opcode word at PC.
     ///
     /// On the prefetch-modeled 68000 the opcode comes from the queue without
