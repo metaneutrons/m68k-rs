@@ -159,6 +159,33 @@ fn privilege_violation_is_not_traced() {
     }
 }
 
+// MC68020UM 6.1.8 and A1200 vAmigaTS trace020_14 through trace020_17.
+#[test]
+fn t0_traces_completed_traps_but_not_faults_on_the_020() {
+    for model in [CpuType::M68020, CpuType::M68EC020] {
+        for (opcode, vector, sr) in [
+            (0x4e42, 34, 0x6700), // TRAP #2
+            (0x4e76, 7, 0x6702),  // TRAPV
+            (0x50fc, 7, 0x6700),  // TRAPT
+        ] {
+            let (mut cpu, mut bus) = setup(model, &[opcode, 0x4e71], sr);
+            step(&mut cpu, &mut bus);
+            assert_exception_then_trace(&cpu, &mut bus, model, vector, sr);
+            assert_eq!(bus.read_long(cpu.sp() + 8), PC);
+            assert_eq!(bus.read_long(SSP - frame_size(model, vector) + 2), PC + 2);
+        }
+
+        let (mut cpu, mut bus) = setup(model, &[0x4afc, 0x4e71], 0x6700);
+        step(&mut cpu, &mut bus);
+        assert_only_exception(&cpu, &mut bus, model, 4, 0x6700);
+
+        let (mut cpu, mut bus) = setup(model, &[0x4e76, 0x4e71], 0x6700);
+        step(&mut cpu, &mut bus);
+        assert_eq!(cpu.pc, PC + 2, "untaken TRAPV");
+        assert_eq!(cpu.sp(), SSP);
+    }
+}
+
 #[test]
 fn trap_is_traced_after_its_exception_before_the_68040() {
     for cpu_type in ALL_CPUS {

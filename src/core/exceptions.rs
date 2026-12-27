@@ -1147,6 +1147,10 @@ impl CpuCore {
             || (vector::TRAP_BASE..vector::TRAP_BASE + 16).contains(&vector);
         if !instruction_trap || self.is_040() || self.is_060() {
             self.sr_save &= !0xC000;
+        } else if matches!(self.cpu_type, CpuType::M68EC020 | CpuType::M68020) {
+            // MC68020UM 6.1.8: a completed instruction trap changes
+            // control flow. Trace after stacking the trap frame.
+            self.change_of_flow = true;
         }
     }
 
