@@ -1096,7 +1096,7 @@ impl CpuCore {
         // Part E.2: report internal clocks elapsed before this bus access.
         self.flush_sync(bus);
         let addr = self.address(addr);
-        match bus.try_read_word(addr) {
+        match bus.try_prefetch_word(addr) {
             Ok(v) => Some(v),
             Err(_) => {
                 self.trigger_bus_error(bus, addr, false, true, 2);
