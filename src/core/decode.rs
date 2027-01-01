@@ -540,7 +540,16 @@ fn dispatch_move<B: AddressBus>(cpu: &mut CpuCore, bus: &mut B, opcode: u16, siz
                     cpu.exec_movea(bus, size, src_ea, dst_reg as usize)
                 }
             } else {
-                cpu.exec_move(bus, size, src_ea, dst_ea)
+                let cycles = cpu.exec_move(bus, size, src_ea, dst_ea);
+                if matches!(cpu.cpu_type, CpuType::M68EC020 | CpuType::M68020)
+                    && size == Size::Long
+                    && src_mode == 2
+                    && dst_mode == 0
+                    && !cpu.faulted()
+                {
+                    bus.advance_020_stream(cpu.pc);
+                }
+                cycles
             }
         }
         _ => illegal_instruction(cpu, bus),
@@ -1218,6 +1227,9 @@ fn dispatch_group_4<B: AddressBus>(cpu: &mut CpuCore, bus: &mut B, opcode: u16) 
             }
         } // RESET
         0x4E71 => {
+            if matches!(cpu.cpu_type, CpuType::M68EC020 | CpuType::M68020) {
+                bus.advance_020_stream(cpu.pc);
+            }
             // NOP is one of the 68040's T0 pipeline-sync trace points.
             cpu.trace_t0_68040_sync();
             4

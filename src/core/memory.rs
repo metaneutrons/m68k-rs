@@ -125,6 +125,20 @@ pub trait AddressBus {
     fn try_read_word(&mut self, address: u32) -> Result<u16, BusFault> {
         Ok(self.read_word(address))
     }
+    /// One instruction-queue read on a 68000/68010. Preserve the existing
+    /// fault path for buses without a separate program-space port.
+    #[inline]
+    fn try_prefetch_word(&mut self, address: u32) -> Result<u16, BusFault> {
+        self.try_read_word(address)
+    }
+
+    /// Advance the 020 lookahead after a sequential instruction. This
+    /// currently covers NOP and MOVE.L (An),Dn only. The bus can check
+    /// coverage by requiring an edge per instruction before using this
+    /// timing path. The default does not change demand-fetch behavior.
+    #[inline]
+    fn advance_020_stream(&mut self, _next_pc: u32) {}
+
     /// Fallible longword read used for bus/MMU fault delivery.
     ///
     /// The default delegates to [`AddressBus::read_long`] and cannot fault.
@@ -653,5 +667,74 @@ impl InstructionCacheBus for LinearMemoryBus {
     #[inline]
     fn invalidate_instruction_cache(&mut self, _address: u32, _len: u32) {
         self.bump_instruction_version();
+    }
+}
+
+#[cfg(test)]
+mod stream_edges {
+    use super::BusFault;
+    use crate::{AddressBus, CpuCore, CpuType};
+
+    #[derive(Default)]
+    struct Pins {
+        opcode: u16,
+        data: usize,
+        fetch: usize,
+        next: Option<(u32, usize)>,
+    }
+    impl AddressBus for Pins {
+        fn try_prefetch_word(&mut self, address: u32) -> Result<u16, BusFault> {
+            Ok(self.read_immediate_word(address))
+        }
+        fn advance_020_stream(&mut self, next: u32) {
+            assert_eq!(self.next.replace((next, self.data)), None);
+        }
+        fn read_word(&mut self, _: u32) -> u16 {
+            self.data += 1;
+            self.opcode
+        }
+        fn read_long(&mut self, _: u32) -> u32 {
+            self.data += 1;
+            0
+        }
+        fn read_immediate_word(&mut self, _: u32) -> u16 {
+            self.fetch += 1;
+            self.opcode
+        }
+        fn read_byte(&mut self, _: u32) -> u8 {
+            unreachable!()
+        }
+        fn write_byte(&mut self, _: u32, _: u8) {
+            unreachable!()
+        }
+        fn write_word(&mut self, _: u32, _: u16) {
+            unreachable!()
+        }
+        fn write_long(&mut self, _: u32, _: u32) {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn queue_reads_are_distinct_from_operand_reads() {
+        let mut cpu = CpuCore::new();
+        cpu.set_cpu_type(CpuType::M68000);
+        let mut bus = Pins::default();
+        cpu.full_prefetch(&mut bus);
+        assert_eq!((bus.fetch, bus.data), (2, 0));
+    }
+
+    #[test]
+    fn stream_advance_follows_the_operand_on_the_020() {
+        for (opcode, reads) in [(0x4e71, 0), (0x2010, 1)] {
+            let mut cpu = CpuCore::new();
+            cpu.set_cpu_type(CpuType::M68EC020);
+            let mut bus = Pins {
+                opcode,
+                ..Pins::default()
+            };
+            let _ = cpu.step(&mut bus);
+            assert_eq!(bus.next, Some((2, reads)));
+        }
     }
 }
